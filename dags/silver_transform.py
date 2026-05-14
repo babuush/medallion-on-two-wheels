@@ -1,0 +1,231 @@
+"""
+DAG 4: silver_transform
+-----------------------
+For each source_system, Spark-MERGE bronze.trips into silver.trips with
+inline quality gate (critical -> silver.trips_quarantine, warning ->
+quality_warnings column, info -> stdout). Then one Spark submit covering
+all cities builds silver.stations and silver.bikes. silver.operators is
+seeded statically via pyiceberg before any source runs.
+
+Task graph:
+  setup_silver_tables
+    -> seed_operators
+    -> silver_load_{source}          (5 sources, serialized through
+                                       bronze_writers pool=1)
+    -> build_dimensions              (after all silver_loads complete)
+"""
+from __future__ import annotations
+
+import logging
+from datetime import datetime, timedelta
+
+from airflow.decorators import dag, task
+from airflow.utils.trigger_rule import TriggerRule
+
+from bronze.config import SOURCE_METADATA
+
+log = logging.getLogger(__name__)
+
+_SILVER_LOAD_JOB = "/opt/spark_jobs/silver_load_job.py"
+_SILVER_DIMENSIONS_JOB = "/opt/spark_jobs/silver_dimensions_job.py"
+
+_SPARK_JARS = ",".join(
+    [
+        "/opt/spark_jars/iceberg-spark-runtime-3.5_2.12-1.6.0.jar",
+        "/opt/spark_jars/iceberg-aws-bundle-1.6.0.jar",
+        "/opt/spark_jars/hadoop-aws-3.3.4.jar",
+        "/opt/spark_jars/aws-java-sdk-bundle-1.12.262.jar",
+    ]
+)
+
+_SPARK_CONF = {
+    "spark.sql.extensions": "org.apache.iceberg.spark.extensions.IcebergSparkSessionExtensions",
+    "spark.sql.catalog.lakehouse": "org.apache.iceberg.spark.SparkCatalog",
+    "spark.sql.catalog.lakehouse.type": "rest",
+    "spark.sql.catalog.lakehouse.uri": "http://iceberg-rest:8181",
+    "spark.sql.catalog.lakehouse.warehouse": "s3://lakehouse/",
+    "spark.sql.catalog.lakehouse.io-impl": "org.apache.iceberg.aws.s3.S3FileIO",
+    "spark.sql.catalog.lakehouse.s3.endpoint": "http://minio:9000",
+    "spark.sql.catalog.lakehouse.s3.path-style-access": "true",
+    "spark.sql.catalog.lakehouse.client.region": "us-east-1",
+    "spark.hadoop.fs.s3a.endpoint": "http://minio:9000",
+    "spark.hadoop.fs.s3a.path.style.access": "true",
+    "spark.hadoop.fs.s3a.impl": "org.apache.hadoop.fs.s3a.S3AFileSystem",
+    "spark.hadoop.fs.s3a.aws.credentials.provider": "com.amazonaws.auth.EnvironmentVariableCredentialsProvider",
+    # Airflow's spark-submit reads conf from this dict, not from the cluster's
+    # spark-defaults.conf, so the 3g executor memory there was being ignored
+    # and executors launched with the JVM default -Xmx1024M and SIGABRTed
+    # under MERGE INTO load. Pin executor + driver memory explicitly here.
+    #
+    # Sizing: spark-worker container caps SPARK_WORKER_MEMORY=4g, but each
+    # JVM also consumes ~30 to 50 percent off-heap (compressed class space,
+    # direct buffers, GC overhead, S3 client buffers). Two 2g executors
+    # therefore peak around 5 to 6g and Docker Desktop kills them with
+    # SIGABRT (exit 134). Capping to a single 1.5g executor stays under
+    # the worker container's actual budget.
+    "spark.executor.memory": "1500m",
+    "spark.executor.cores": "1",
+    "spark.cores.max": "1",
+    "spark.driver.memory": "1g",
+    "spark.sql.shuffle.partitions": "32",
+    # Disable Iceberg vectorized Parquet reader. On ARM64 + Java 11 (the
+    # apache/spark:3.5.4 worker image) the Arrow-backed reader corrupts
+    # native heap mid-scan: "munmap_chunk(): invalid pointer / double
+    # free or corruption (out)" right after the zstd decompressor warms
+    # up. Row-by-row read is slower but stable. Driver Java is 17 in the
+    # airflow image and worker Java is 11, which may also contribute.
+    "spark.sql.iceberg.vectorization.enabled": "false",
+}
+
+
+def _setup_silver_tables() -> None:
+    from silver.setup_tables import ensure_silver_tables
+
+    ensure_silver_tables()
+
+
+def _seed_operators() -> dict:
+    from silver.seed_operators import seed_operators
+
+    return seed_operators()
+
+
+def _silver_load(source_system: str, city: str, operator: str) -> dict:
+    from airflow.providers.apache.spark.hooks.spark_submit import SparkSubmitHook
+
+    from silver.manifest import is_target_done, write_silver_manifest_entry
+
+    if is_target_done(source_system, "trips"):
+        log.info("[%s] silver.trips already loaded, skipping Spark submit.", source_system)
+        return {"source_system": source_system, "status": "skipped"}
+
+    application_args = [
+        "--source-system", source_system,
+        "--city", city,
+        "--operator", operator,
+    ]
+
+    hook = SparkSubmitHook(
+        conn_id="spark_default",
+        name=f"silver_load_{source_system}",
+        application_args=application_args,
+        jars=_SPARK_JARS,
+        conf=_SPARK_CONF,
+        verbose=False,
+    )
+
+    try:
+        hook.submit(application=_SILVER_LOAD_JOB)
+    except Exception:
+        write_silver_manifest_entry(
+            source_system=source_system,
+            target_table="trips",
+            status="failed",
+        )
+        raise
+
+    write_silver_manifest_entry(
+        source_system=source_system,
+        target_table="trips",
+        status="success",
+        # rows_processed/quarantined parsed from Spark stdout is a later
+        # improvement (mirrors bronze_load and pii_fabrication compromises).
+    )
+    log.info("[%s] silver.trips MERGE complete.", source_system)
+    return {"source_system": source_system, "status": "success"}
+
+
+def _build_dimensions() -> dict:
+    from airflow.providers.apache.spark.hooks.spark_submit import SparkSubmitHook
+
+    from silver.manifest import is_target_done, write_silver_manifest_entry
+
+    if is_target_done("_all", "dimensions"):
+        log.info("Dimensions already built, skipping.")
+        return {"status": "skipped"}
+
+    hook = SparkSubmitHook(
+        conn_id="spark_default",
+        name="silver_dimensions",
+        application_args=[],
+        jars=_SPARK_JARS,
+        conf=_SPARK_CONF,
+        verbose=False,
+    )
+
+    try:
+        hook.submit(application=_SILVER_DIMENSIONS_JOB)
+    except Exception:
+        write_silver_manifest_entry(
+            source_system="_all",
+            target_table="dimensions",
+            status="failed",
+        )
+        raise
+
+    write_silver_manifest_entry(
+        source_system="_all",
+        target_table="dimensions",
+        status="success",
+    )
+    log.info("Silver dimensions build complete.")
+    return {"status": "success"}
+
+
+@dag(
+    dag_id="silver_transform",
+    description="Transform bronze.trips into silver.trips (typed, deduped, PII joined, quality-gated) and build silver dimensions",
+    schedule_interval=None,
+    start_date=datetime(2020, 1, 1),
+    catchup=False,
+    max_active_runs=1,
+    tags=["silver", "spark", "step-5"],
+    default_args={
+        "retries": 0,
+        "retry_delay": timedelta(minutes=5),
+        "execution_timeout": timedelta(hours=3),
+    },
+)
+def silver_transform():
+    @task
+    def setup_silver_tables():
+        _setup_silver_tables()
+
+    @task
+    def seed_operators():
+        return _seed_operators()
+
+    @task(
+        retries=0,
+        execution_timeout=timedelta(hours=2),
+        pool="bronze_writers",
+    )
+    def silver_load(source_system: str, city: str, operator: str) -> dict:
+        return _silver_load(source_system, city, operator)
+
+    @task(
+        retries=0,
+        execution_timeout=timedelta(hours=2),
+        pool="bronze_writers",
+        trigger_rule=TriggerRule.ALL_DONE,
+    )
+    def build_dimensions() -> dict:
+        return _build_dimensions()
+
+    setup = setup_silver_tables()
+    seed = seed_operators()
+    setup >> seed
+
+    load_tasks = []
+    for source_system, meta in SOURCE_METADATA.items():
+        t = silver_load.override(task_id=f"silver_load_{source_system}")(
+            source_system, meta["city"], meta["operator"],
+        )
+        seed >> t
+        load_tasks.append(t)
+
+    dims = build_dimensions()
+    load_tasks >> dims
+
+
+dag_instance = silver_transform()

@@ -23,6 +23,8 @@ import logging
 from datetime import datetime, timedelta
 
 from airflow.decorators import dag, task
+from airflow.operators.trigger_dagrun import TriggerDagRunOperator
+from airflow.utils.trigger_rule import TriggerRule
 
 from pii.config import CITY_POOL_SIZE, CITY_SK_OFFSET, SOURCE_TO_CITY
 
@@ -156,6 +158,16 @@ def pii_fabrication():
 
     setup = setup_pii_tables()
 
+    # Triggers silver_transform once all assign_* tasks settle. ALL_DONE
+    # so a single failed source doesn't block silver loading the rest.
+    trigger_silver = TriggerDagRunOperator(
+        task_id="trigger_silver_transform",
+        trigger_dag_id="silver_transform",
+        wait_for_completion=False,
+        reset_dag_run=False,
+        trigger_rule=TriggerRule.ALL_DONE,
+    )
+
     # Generate riders per home_city (5 cities). Keep a handle per city so
     # the matching source's Spark assign step can wait on its specific pool.
     city_tasks: dict[str, object] = {}
@@ -165,9 +177,13 @@ def pii_fabrication():
         city_tasks[home_city] = t
 
     # Assign step per source. Depends on its city's gen_riders completing.
+    assign_tasks = []
     for source_system, city in SOURCE_TO_CITY.items():
         a = assign_riders.override(task_id=f"assign_{source_system}")(source_system, city)
         city_tasks[city] >> a
+        assign_tasks.append(a)
+
+    assign_tasks >> trigger_silver
 
 
 dag_instance = pii_fabrication()
