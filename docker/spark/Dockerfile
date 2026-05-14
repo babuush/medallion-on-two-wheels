@@ -14,6 +14,9 @@ RUN curl -fSL \
       "${MAVEN_BASE}/org/apache/iceberg/iceberg-spark-runtime-3.5_2.12/${ICEBERG_VERSION}/iceberg-spark-runtime-3.5_2.12-${ICEBERG_VERSION}.jar" \
       -o /opt/spark/jars/iceberg-spark-runtime-3.5_2.12-${ICEBERG_VERSION}.jar && \
     curl -fSL \
+      "${MAVEN_BASE}/org/apache/iceberg/iceberg-aws-bundle/${ICEBERG_VERSION}/iceberg-aws-bundle-${ICEBERG_VERSION}.jar" \
+      -o /opt/spark/jars/iceberg-aws-bundle-${ICEBERG_VERSION}.jar && \
+    curl -fSL \
       "${MAVEN_BASE}/org/apache/hadoop/hadoop-aws/${HADOOP_AWS_VERSION}/hadoop-aws-${HADOOP_AWS_VERSION}.jar" \
       -o /opt/spark/jars/hadoop-aws-${HADOOP_AWS_VERSION}.jar && \
     curl -fSL \
