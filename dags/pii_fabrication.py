@@ -24,7 +24,7 @@ from datetime import datetime, timedelta
 
 from airflow.decorators import dag, task
 
-from pii.config import CITY_POOL_SIZE, SOURCE_TO_CITY
+from pii.config import CITY_POOL_SIZE, CITY_SK_OFFSET, SOURCE_TO_CITY
 
 log = logging.getLogger(__name__)
 
@@ -80,6 +80,8 @@ def _assign_riders(source_system: str, city: str) -> dict:
     application_args = [
         "--source-system", source_system,
         "--city", city,
+        "--sk-offset", str(CITY_SK_OFFSET[city]),
+        "--pool-size", str(CITY_POOL_SIZE[city]),
     ]
 
     hook = SparkSubmitHook(
@@ -136,6 +138,10 @@ def pii_fabrication():
     @task(
         retries=0,
         execution_timeout=timedelta(minutes=15),
+        # Serialize across home_cities to avoid pyiceberg commit conflicts
+        # on silver.riders. With 5 parallel writers the in-table retry loop
+        # exhausts within the 5 minute window; pool=1 keeps it linear.
+        pool="bronze_writers",
     )
     def gen_riders(home_city: str) -> dict:
         return _generate_riders(home_city)
