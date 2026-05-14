@@ -25,4 +25,7 @@ RUN curl -fSL \
 
 COPY spark-defaults.conf /opt/spark/conf/spark-defaults.conf
 
+# numpy needed by assign_riders_job (power-law sampling tables).
+RUN pip install --no-cache-dir numpy==1.24.4
+
 USER spark
