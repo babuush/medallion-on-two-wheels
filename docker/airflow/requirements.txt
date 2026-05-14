@@ -2,7 +2,10 @@
 boto3==1.34.158
 apache-airflow-providers-amazon==8.22.0
 
-# PySpark — version must match bitnami/spark:3.5 cluster (3.5.1)
+# Spark dispatch via SparkSubmitOperator
+apache-airflow-providers-apache-spark==4.8.1
+
+# PySpark, version must match bitnami/spark:3.5 cluster (3.5.1)
 pyspark==3.5.4
 
 # Iceberg Python client (catalog introspection in DAGs without full Spark session)

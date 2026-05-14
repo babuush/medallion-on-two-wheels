@@ -26,10 +26,12 @@ x-airflow-common: &airflow-common
     AWS_DEFAULT_REGION: us-east-1
     MINIO_ENDPOINT: http://minio:9000
     ICEBERG_REST_URL: http://iceberg-rest:8181
+    AIRFLOW_CONN_SPARK_DEFAULT: spark://spark-master:7077?deploy_mode=client
   volumes:
     - ../dags:/opt/airflow/dags
     - airflow_logs:/opt/airflow/logs
     - ../plugins:/opt/airflow/plugins
+    - ../spark_jobs:/opt/spark_jobs:ro
   networks:
     - lakehouse
   depends_on:
@@ -152,6 +154,8 @@ services:
       SPARK_MASTER_WEBUI_PORT: "8080"
       AWS_ACCESS_KEY_ID: ${MINIO_ROOT_USER}
       AWS_SECRET_ACCESS_KEY: ${MINIO_ROOT_PASSWORD}
+    volumes:
+      - ../spark_jobs:/opt/spark_jobs:ro
     ports:
       - "8080:8080"
       - "7077:7077"
@@ -177,6 +181,8 @@ services:
       SPARK_WORKER_CORES: "2"
       AWS_ACCESS_KEY_ID: ${MINIO_ROOT_USER}
       AWS_SECRET_ACCESS_KEY: ${MINIO_ROOT_PASSWORD}
+    volumes:
+      - ../spark_jobs:/opt/spark_jobs:ro
     networks:
       - lakehouse
     depends_on:
