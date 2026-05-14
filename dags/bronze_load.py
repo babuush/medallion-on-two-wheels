@@ -2,14 +2,16 @@
 DAG 2: bronze_load
 ------------------
 For each of the 5 sources, list CSVs in MinIO raw/<prefix>/, diff against
-ops.bronze_manifest, and submit one PySpark job per unloaded file to the
-spark-master cluster. On Spark success, write a bronze manifest entry so
-re-runs are idempotent.
+ops.bronze_manifest, and submit ONE PySpark job per source covering all
+unloaded files. Spark's per-submit cold start (~30 to 60 seconds) makes
+per-file submits painfully slow, so batching per source gives a roughly
+N-times speedup with no loss of idempotency: the manifest still tracks
+every (source_system, source_file) pair, written after Spark commits.
 
 Task graph (5 parallel TaskGroups, one per source):
   setup_bronze_tables
     -> bronze_{source}.list_unloaded_files     (raw listing minus manifest)
-    -> bronze_{source}.load_file[*]            (dynamically mapped per file)
+    -> bronze_{source}.load_source             (one Spark submit, many files)
 """
 from __future__ import annotations
 
@@ -25,6 +27,30 @@ log = logging.getLogger(__name__)
 
 _SPARK_JOB_PATH = "/opt/spark_jobs/bronze_load_job.py"
 
+_SPARK_JARS = ",".join(
+    [
+        "/opt/spark_jars/iceberg-spark-runtime-3.5_2.12-1.6.0.jar",
+        "/opt/spark_jars/iceberg-aws-bundle-1.6.0.jar",
+        "/opt/spark_jars/hadoop-aws-3.3.4.jar",
+        "/opt/spark_jars/aws-java-sdk-bundle-1.12.262.jar",
+    ]
+)
+
+_SPARK_CONF = {
+    "spark.sql.extensions": "org.apache.iceberg.spark.extensions.IcebergSparkSessionExtensions",
+    "spark.sql.catalog.lakehouse": "org.apache.iceberg.spark.SparkCatalog",
+    "spark.sql.catalog.lakehouse.type": "rest",
+    "spark.sql.catalog.lakehouse.uri": "http://iceberg-rest:8181",
+    "spark.sql.catalog.lakehouse.warehouse": "s3://lakehouse/",
+    "spark.sql.catalog.lakehouse.io-impl": "org.apache.iceberg.aws.s3.S3FileIO",
+    "spark.sql.catalog.lakehouse.s3.endpoint": "http://minio:9000",
+    "spark.sql.catalog.lakehouse.s3.path-style-access": "true",
+    "spark.sql.catalog.lakehouse.client.region": "us-east-1",
+    "spark.hadoop.fs.s3a.endpoint": "http://minio:9000",
+    "spark.hadoop.fs.s3a.path.style.access": "true",
+    "spark.hadoop.fs.s3a.impl": "org.apache.hadoop.fs.s3a.S3AFileSystem",
+    "spark.hadoop.fs.s3a.aws.credentials.provider": "com.amazonaws.auth.EnvironmentVariableCredentialsProvider",
+}
 
 def _setup_bronze_tables() -> None:
     from bronze.setup_tables import ensure_bronze_tables
@@ -32,7 +58,12 @@ def _setup_bronze_tables() -> None:
     ensure_bronze_tables()
 
 
-def _list_unloaded_files(source_system: str) -> list[dict]:
+def _list_unloaded_for_source(source_system: str) -> dict | None:
+    """
+    Return one batch dict for the source, or None if nothing to load.
+    Returning a list with 0 or 1 dicts lets the downstream task be skipped
+    naturally (empty mapping) when there is no work.
+    """
     from bronze.manifest import get_loaded_source_files
     from bronze.raw_lister import list_raw_csvs
 
@@ -45,81 +76,75 @@ def _list_unloaded_files(source_system: str) -> list[dict]:
         "[%s] %d available | %d loaded | %d to load",
         source_system, len(available), len(already_loaded), len(new),
     )
-    return [
-        {
-            "source_system": source_system,
-            "source_file": f["source_file"],
-            "minio_path": f["minio_path"],
-            "city": meta["city"],
-            "operator": meta["operator"],
-        }
-        for f in new
-    ]
+    if not new:
+        return None
+    return {
+        "source_system": source_system,
+        "source_files": [f["source_file"] for f in new],
+        "minio_paths": [f["minio_path"] for f in new],
+        "city": meta["city"],
+        "operator": meta["operator"],
+    }
 
 
-def _load_one_file(load_args: dict) -> dict:
+def _load_source(batch: dict) -> dict:
     """
-    Submit one Spark job for one CSV via SparkSubmitHook, then write a
-    bronze manifest entry. Hook (not Operator) lets us bind the manifest
-    write to the same Airflow task instance as the spark-submit, which is
-    cleaner under dynamic task mapping than chaining two operators.
+    Submit one Spark job that loads every unloaded CSV for a source, then
+    write per-file manifest entries on success. One Spark cold start covers
+    N files instead of N cold starts for N files, the dominant POC speedup.
+
+    row_count is left at 0 in the manifest because capturing it would
+    require subclassing SparkSubmitHook to intercept stdout (its `log`
+    attribute is a read-only property). For POC the file-level "loaded"
+    fact is what idempotency needs, exact counts can come later.
     """
     from airflow.providers.apache.spark.hooks.spark_submit import SparkSubmitHook
 
     from bronze.manifest import write_bronze_manifest_entry
 
     application_args = [
-        "--source-system", load_args["source_system"],
-        "--source-file", load_args["source_file"],
-        "--minio-path", load_args["minio_path"],
-        "--city", load_args["city"],
-        "--operator", load_args["operator"],
+        "--source-system", batch["source_system"],
+        "--source-files", ",".join(batch["source_files"]),
+        "--minio-paths", ",".join(batch["minio_paths"]),
+        "--city", batch["city"],
+        "--operator", batch["operator"],
     ]
 
     hook = SparkSubmitHook(
         conn_id="spark_default",
-        name=f"bronze_load_{load_args['source_system']}_{load_args['source_file']}",
+        name=f"bronze_load_{batch['source_system']}_{len(batch['source_files'])}files",
         application_args=application_args,
+        jars=_SPARK_JARS,
+        conf=_SPARK_CONF,
         verbose=False,
     )
 
-    try:
-        hook.submit(application=_SPARK_JOB_PATH)
-    except Exception:
-        log.exception("Spark submission failed for %s", load_args["source_file"])
+    hook.submit(application=_SPARK_JOB_PATH)
+
+    for source_file, minio_path in zip(batch["source_files"], batch["minio_paths"]):
         write_bronze_manifest_entry(
-            source_system=load_args["source_system"],
-            source_file=load_args["source_file"],
-            minio_path=load_args["minio_path"],
-            processing_status="failed",
+            source_system=batch["source_system"],
+            source_file=source_file,
+            minio_path=minio_path,
+            processing_status="success",
             retry_count=0,
             row_count=0,
             spark_app_id="",
         )
-        raise
 
-    # row_count tracked in Spark job stdout (BRONZE_LOAD_RESULT marker).
-    # Manifest entry stays simple: success means the append committed to
-    # Iceberg. Future: parse stdout via hook log capture for exact count.
-    write_bronze_manifest_entry(
-        source_system=load_args["source_system"],
-        source_file=load_args["source_file"],
-        minio_path=load_args["minio_path"],
-        processing_status="success",
-        retry_count=0,
-        row_count=0,
-        spark_app_id="",
-    )
     log.info(
-        "[%s] %s -> %s",
-        load_args["source_system"], load_args["source_file"], BRONZE_TABLE,
+        "[%s] %d files loaded -> %s",
+        batch["source_system"], len(batch["source_files"]), BRONZE_TABLE,
     )
-    return {"source_file": load_args["source_file"], "status": "success"}
+    return {
+        "source_system": batch["source_system"],
+        "files_loaded": len(batch["source_files"]),
+    }
 
 
 @dag(
     dag_id="bronze_load",
-    description="Load raw CSVs from MinIO into Iceberg lakehouse.bronze.trips via PySpark",
+    description="Load raw CSVs from MinIO into Iceberg lakehouse.bronze.trips via PySpark (batched per source)",
     schedule_interval=None,
     start_date=datetime(2020, 1, 1),
     catchup=False,
@@ -140,23 +165,26 @@ def bronze_load():
         retries=0,
         execution_timeout=timedelta(minutes=10),
     )
-    def list_unloaded_files(source_system: str) -> list:
-        return _list_unloaded_files(source_system)
+    def list_unloaded_for_source(source_system: str) -> list:
+        # Wrap in a list so .expand() either runs once (if work) or skips
+        # (if no work). Avoids needing a dedicated branch operator.
+        batch = _list_unloaded_for_source(source_system)
+        return [batch] if batch is not None else []
 
     @task(
         retries=0,
-        execution_timeout=timedelta(hours=2),
-        pool="manifest_writers",
+        execution_timeout=timedelta(hours=3),
+        pool="bronze_writers",
     )
-    def load_file(load_args: dict) -> dict:
-        return _load_one_file(load_args)
+    def load_source(batch: dict) -> dict:
+        return _load_source(batch)
 
     setup = setup_bronze_tables()
 
     for source_system in SOURCE_METADATA:
         with TaskGroup(group_id=f"bronze_{source_system}") as tg:
-            files = list_unloaded_files(source_system)
-            load_file.expand(load_args=files)
+            batches = list_unloaded_for_source(source_system)
+            load_source.expand(batch=batches)
         setup >> tg
 
 

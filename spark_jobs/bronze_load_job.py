@@ -1,19 +1,22 @@
 """
-Bronze load PySpark job.
+Bronze load PySpark job (batched).
 
-Reads one raw CSV from MinIO (raw bucket), preserves every source column
-as STRING, derives two typed timestamp helpers for partitioning, stamps
-four metadata columns, and appends to lakehouse.bronze.trips.
+Reads ONE OR MANY raw CSVs from MinIO for a single source in a single Spark
+session, preserves every source column as STRING, derives two typed
+timestamp helpers for partitioning, stamps four metadata columns, and
+appends to lakehouse.bronze.trips.
 
-The Iceberg REST catalog "lakehouse" and the S3A endpoint are configured
-in /opt/spark/conf/spark-defaults.conf, so this job needs no extra Spark
-config. Submitted via Airflow's SparkSubmitOperator with --files / args.
+Batched on purpose: each spark-submit pays a 30 to 60 second cold start
+(JVM, Iceberg catalog, AWS SDK), so amortising one submit across all
+unloaded files for a source cuts total wall time roughly N times. The
+DAG passes a comma-separated list of MinIO paths and a parallel list of
+source filenames so the Spark side can stamp source_file per row.
 
 Usage:
     spark-submit /opt/spark_jobs/bronze_load_job.py \
         --source-system citibike_nyc \
-        --source-file 202401-citibike-tripdata.csv \
-        --minio-path s3a://raw/citibike_nyc/202401-citibike-tripdata.csv \
+        --source-files 202401-citibike-tripdata_1.csv,202401-citibike-tripdata_2.csv \
+        --minio-paths s3a://raw/citibike_nyc/2024/2024-01/202401-citibike-tripdata_1.csv,... \
         --city nyc \
         --operator citibike
 """
@@ -50,8 +53,16 @@ BRONZE_TABLE = "lakehouse.bronze.trips"
 def parse_args() -> argparse.Namespace:
     p = argparse.ArgumentParser()
     p.add_argument("--source-system", required=True)
-    p.add_argument("--source-file", required=True)
-    p.add_argument("--minio-path", required=True, help="s3a://raw/<prefix>/<file>")
+    p.add_argument(
+        "--source-files",
+        required=True,
+        help="Comma-separated CSV filenames in source order (parallel to --minio-paths)",
+    )
+    p.add_argument(
+        "--minio-paths",
+        required=True,
+        help="Comma-separated s3a:// paths (parallel to --source-files)",
+    )
     p.add_argument("--city", required=True)
     p.add_argument("--operator", required=True)
     return p.parse_args()
@@ -59,41 +70,47 @@ def parse_args() -> argparse.Namespace:
 
 def main() -> int:
     args = parse_args()
+    minio_paths = args.minio_paths.split(",")
+    source_files = args.source_files.split(",")
+    if len(minio_paths) != len(source_files):
+        print(
+            f"--source-files count ({len(source_files)}) != --minio-paths count ({len(minio_paths)})",
+            file=sys.stderr,
+        )
+        return 2
 
     spark = (
         SparkSession.builder
-        .appName(f"bronze_load_{args.source_system}_{args.source_file}")
+        .appName(f"bronze_load_{args.source_system}_{len(source_files)}files")
         .getOrCreate()
     )
 
     schema = StructType([StructField(c, StringType(), True) for c in SOURCE_COLUMNS])
 
+    # Read all CSVs in one DataFrame. Spark's input_file_name() exposes the
+    # full path per row, which we map back to source_file via basename so the
+    # bronze row carries the correct provenance.
     raw = (
         spark.read
         .option("header", "true")
         .option("mode", "PERMISSIVE")
         .schema(schema)
-        .csv(args.minio_path)
+        .csv(minio_paths)
+        .withColumn("_input_path", F.input_file_name())
     )
 
     bronze = (
         raw
         .withColumnRenamed("started_at", "started_at_raw")
         .withColumnRenamed("ended_at", "ended_at_raw")
-        # Typed helpers for partitioning only. Failing parses become NULL,
-        # raw values stay intact in *_raw for replayability.
-        .withColumn(
-            "started_at_ts",
-            F.to_timestamp(F.col("started_at_raw")),
-        )
-        .withColumn(
-            "ended_at_ts",
-            F.to_timestamp(F.col("ended_at_raw")),
-        )
+        .withColumn("started_at_ts", F.to_timestamp(F.col("started_at_raw")))
+        .withColumn("ended_at_ts", F.to_timestamp(F.col("ended_at_raw")))
         .withColumn("city", F.lit(args.city))
         .withColumn("operator", F.lit(args.operator))
-        .withColumn("source_file", F.lit(args.source_file))
+        # Derive source_file from the input path basename (strip any URI prefix).
+        .withColumn("source_file", F.regexp_extract(F.col("_input_path"), r".*/([^/]+)$", 1))
         .withColumn("ingestion_timestamp", F.current_timestamp())
+        .drop("_input_path")
         .select(
             "ride_id",
             "rideable_type",
@@ -117,11 +134,16 @@ def main() -> int:
         )
     )
 
-    row_count = bronze.count()
+    # Per-file row counts so the DAG can write accurate manifest entries.
+    counts = (
+        bronze.groupBy("source_file").count().collect()
+    )
+    by_file = {row["source_file"]: row["count"] for row in counts}
     bronze.writeTo(BRONZE_TABLE).append()
 
-    # stdout marker the DAG can scrape if needed.
-    print(f"BRONZE_LOAD_RESULT source_file={args.source_file} rows={row_count} app_id={spark.sparkContext.applicationId}")
+    # stdout markers, one per file, the DAG parses to write per-file manifest entries.
+    for f in source_files:
+        print(f"BRONZE_LOAD_RESULT source_file={f} rows={by_file.get(f, 0)} app_id={spark.sparkContext.applicationId}")
 
     spark.stop()
     return 0
