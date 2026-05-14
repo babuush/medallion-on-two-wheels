@@ -1,0 +1,18 @@
+# AWS / MinIO access
+boto3==1.34.158
+apache-airflow-providers-amazon==8.22.0
+
+# PySpark — version must match bitnami/spark:3.5 cluster (3.5.1)
+pyspark==3.5.4
+
+# Iceberg Python client (catalog introspection in DAGs without full Spark session)
+pyiceberg[s3]==0.7.1
+
+# Data quality (0.18.x = last version before 1.0 breaking rewrite)
+great-expectations==0.18.19
+
+# Synthetic PII
+Faker==24.11.0
+
+# Postgres driver (binary avoids needing libpq-dev at build time)
+psycopg2-binary==2.9.9
