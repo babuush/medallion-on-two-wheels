@@ -187,7 +187,16 @@ def main() -> int:
         .withColumn("failure_reasons", failure_reasons)
         .withColumn("quality_warnings", quality_warnings)
         .withColumn("is_critical", F.size(F.col("failure_reasons")) > 0)
-    )
+    ).cache()
+
+    # Single-pass count of both branches so the MERGE + quarantine write
+    # below reuses the cached scan rather than triggering two more.
+    counts_row = classified.agg(
+        F.sum(F.when(~F.col("is_critical"), F.lit(1)).otherwise(F.lit(0))).alias("clean"),
+        F.sum(F.when(F.col("is_critical"), F.lit(1)).otherwise(F.lit(0))).alias("quar"),
+    ).collect()[0]
+    rows_clean = int(counts_row["clean"] or 0)
+    rows_quarantined = int(counts_row["quar"] or 0)
 
     # Split: critical rows -> quarantine, rest -> silver.trips.
     clean = classified.where(~F.col("is_critical")).drop("is_critical", "failure_reasons")
@@ -232,9 +241,11 @@ def main() -> int:
         .repartition(4, F.col("ride_id"))
     )
     quarantine_to_write.writeTo(QUARANTINE_TABLE).append()
+    classified.unpersist()
 
     print(
         f"SILVER_LOAD_RESULT source_system={source_system} "
+        f"rows_processed={rows_clean} rows_quarantined={rows_quarantined} "
         f"app_id={spark.sparkContext.applicationId}"
     )
     spark.stop()

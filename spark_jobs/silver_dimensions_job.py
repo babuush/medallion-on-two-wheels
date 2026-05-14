@@ -115,6 +115,7 @@ def main() -> int:
         WHEN NOT MATCHED THEN INSERT *
         """
     )
+    stations_rows = spark.table(STATIONS_TABLE).count()
 
     # ------------------------------------------------------------------
     # Bikes: one row per (city, operator, rideable_type).
@@ -159,8 +160,12 @@ def main() -> int:
         WHEN NOT MATCHED THEN INSERT *
         """
     )
+    bikes_rows = spark.table(BIKES_TABLE).count()
 
-    print(f"SILVER_DIMENSIONS_RESULT app_id={spark.sparkContext.applicationId}")
+    print(
+        f"SILVER_DIMENSIONS_RESULT stations={stations_rows} bikes={bikes_rows} "
+        f"app_id={spark.sparkContext.applicationId}"
+    )
     spark.stop()
     return 0
 

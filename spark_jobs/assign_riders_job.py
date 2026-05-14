@@ -78,10 +78,16 @@ def main() -> int:
         .select("ride_id", "source_system", "rider_sk")
     )
 
+    # Cache once so count + write share a single scan of the source data.
+    # Acceptable memory cost on the POC slice (18 M rows x 3 narrow cols,
+    # Parquet-friendly schema fits in the 1.5 GB executor with spill).
+    mapped = mapped.cache()
+    rows = mapped.count()
     mapped.writeTo(MAP_TABLE).append()
+    mapped.unpersist()
 
     print(
-        f"ASSIGN_RIDERS_RESULT source_system={source_system} "
+        f"ASSIGN_RIDERS_RESULT source_system={source_system} rows={rows} "
         f"app_id={spark.sparkContext.applicationId}"
     )
     spark.stop()
