@@ -19,7 +19,9 @@ import logging
 from datetime import datetime, timedelta
 
 from airflow.decorators import dag, task
+from airflow.operators.trigger_dagrun import TriggerDagRunOperator
 from airflow.utils.task_group import TaskGroup
+from airflow.utils.trigger_rule import TriggerRule
 
 from bronze.config import BRONZE_TABLE, RAW_BUCKET, SOURCE_METADATA
 
@@ -181,11 +183,25 @@ def bronze_load():
 
     setup = setup_bronze_tables()
 
+    # Triggers pii_fabrication once all bronze TaskGroups settle. ALL_DONE so
+    # a single source failure does not block PII fabrication for the rest.
+    trigger_pii = TriggerDagRunOperator(
+        task_id="trigger_pii_fabrication",
+        trigger_dag_id="pii_fabrication",
+        wait_for_completion=False,
+        reset_dag_run=False,
+        trigger_rule=TriggerRule.ALL_DONE,
+    )
+
+    bronze_groups = []
     for source_system in SOURCE_METADATA:
         with TaskGroup(group_id=f"bronze_{source_system}") as tg:
             batches = list_unloaded_for_source(source_system)
             load_source.expand(batch=batches)
         setup >> tg
+        bronze_groups.append(tg)
+
+    bronze_groups >> trigger_pii
 
 
 dag_instance = bronze_load()
