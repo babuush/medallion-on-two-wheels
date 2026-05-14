@@ -20,13 +20,19 @@ x-airflow-common: &airflow-common
     AIRFLOW__CORE__DAGS_ARE_PAUSED_AT_CREATION: "true"
     AIRFLOW__CORE__LOAD_EXAMPLES: "false"
     AIRFLOW__WEBSERVER__EXPOSE_CONFIG: "true"
+    AIRFLOW__WEBSERVER__WEB_SERVER_MASTER_TIMEOUT: "600"
+    AIRFLOW__WEBSERVER__WORKERS: "2"
     AIRFLOW__LOGGING__LOGGING_LEVEL: INFO
     AWS_ACCESS_KEY_ID: ${MINIO_ROOT_USER}
     AWS_SECRET_ACCESS_KEY: ${MINIO_ROOT_PASSWORD}
     AWS_DEFAULT_REGION: us-east-1
     MINIO_ENDPOINT: http://minio:9000
     ICEBERG_REST_URL: http://iceberg-rest:8181
-    AIRFLOW_CONN_SPARK_DEFAULT: spark://spark-master:7077?deploy_mode=client
+    # Hideous URI: scheme "spark" becomes conn_type. Host is URL-decoded to
+    # "spark://spark-master" so the provider builds "--master spark://spark-master:7077".
+    # Without the encoded scheme, provider emits "--master spark-master:7077" which
+    # Spark rejects with "Could not parse Master URL".
+    AIRFLOW_CONN_SPARK_DEFAULT: "spark://spark%3A%2F%2Fspark-master:7077"
   volumes:
     - ../dags:/opt/airflow/dags
     - airflow_logs:/opt/airflow/logs
@@ -154,6 +160,8 @@ services:
       SPARK_MASTER_WEBUI_PORT: "8080"
       AWS_ACCESS_KEY_ID: ${MINIO_ROOT_USER}
       AWS_SECRET_ACCESS_KEY: ${MINIO_ROOT_PASSWORD}
+      AWS_REGION: us-east-1
+      AWS_DEFAULT_REGION: us-east-1
     volumes:
       - ../spark_jobs:/opt/spark_jobs:ro
     ports:
@@ -181,6 +189,8 @@ services:
       SPARK_WORKER_CORES: "2"
       AWS_ACCESS_KEY_ID: ${MINIO_ROOT_USER}
       AWS_SECRET_ACCESS_KEY: ${MINIO_ROOT_PASSWORD}
+      AWS_REGION: us-east-1
+      AWS_DEFAULT_REGION: us-east-1
     volumes:
       - ../spark_jobs:/opt/spark_jobs:ro
     networks:
