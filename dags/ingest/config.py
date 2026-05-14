@@ -33,7 +33,9 @@ SOURCES: dict[str, dict] = {
     "citibike_jc": {
         "bucket_url": "https://s3.amazonaws.com/tripdata/",
         "file_pattern": r"^JC-\d{6}",
-        "start_yyyymm": 202001,
+        # POC: skip pre-unified schema files (Title Case Trip Duration, etc).
+        # CitiBike switched JC to the ride_id unified schema around 2024-04.
+        "start_yyyymm": 202404,
         "schema": UNIFIED_SCHEMA,
         "raw_prefix": "citibike_jc",
         # jc_typo_202207: JC-202207-citbike-tripdata.csv.zip (missing 'i')
