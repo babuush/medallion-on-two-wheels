@@ -71,8 +71,7 @@ def _generate_riders(home_city: str) -> dict:
 
 
 def _assign_riders(source_system: str, city: str) -> dict:
-    from airflow.providers.apache.spark.hooks.spark_submit import SparkSubmitHook
-
+    from common.spark_hook import CapturingSparkSubmitHook, parse_markers
     from pii.manifest import PHASE_ASSIGN, is_phase_done, write_pii_manifest_entry
 
     if is_phase_done(source_system, PHASE_ASSIGN):
@@ -86,13 +85,14 @@ def _assign_riders(source_system: str, city: str) -> dict:
         "--pool-size", str(CITY_POOL_SIZE[city]),
     ]
 
-    hook = SparkSubmitHook(
+    hook = CapturingSparkSubmitHook(
         conn_id="spark_default",
         name=f"assign_riders_{source_system}",
         application_args=application_args,
         jars=_SPARK_JARS,
         conf=_SPARK_CONF,
         verbose=False,
+        capture_prefixes=("ASSIGN_RIDERS_RESULT",),
     )
 
     try:
@@ -106,16 +106,17 @@ def _assign_riders(source_system: str, city: str) -> dict:
         )
         raise
 
+    markers = parse_markers(hook.captured, "ASSIGN_RIDERS_RESULT")
+    row_count = int(markers[0].get("rows", "0")) if markers else 0
+
     write_pii_manifest_entry(
         source_system=source_system,
         phase=PHASE_ASSIGN,
         status="success",
-        # row_count parsed from Spark stdout is a later improvement (mirrors
-        # bronze_manifest's row_count=0 POC compromise).
-        row_count=0,
+        row_count=row_count,
     )
-    log.info("[%s] rider assignment complete.", source_system)
-    return {"source_system": source_system, "status": "success"}
+    log.info("[%s] rider assignment complete (rows=%d).", source_system, row_count)
+    return {"source_system": source_system, "status": "success", "rows": row_count}
 
 
 @dag(

@@ -95,14 +95,13 @@ def _load_source(batch: dict) -> dict:
     write per-file manifest entries on success. One Spark cold start covers
     N files instead of N cold starts for N files, the dominant POC speedup.
 
-    row_count is left at 0 in the manifest because capturing it would
-    require subclassing SparkSubmitHook to intercept stdout (its `log`
-    attribute is a read-only property). For POC the file-level "loaded"
-    fact is what idempotency needs, exact counts can come later.
+    Row counts and spark_app_id are captured by tee-ing the spark-submit
+    stdout via CapturingSparkSubmitHook and parsing the
+    ``BRONZE_LOAD_RESULT source_file=X rows=N app_id=Y`` lines the
+    Spark job emits per source_file.
     """
-    from airflow.providers.apache.spark.hooks.spark_submit import SparkSubmitHook
-
     from bronze.manifest import write_bronze_manifest_entry
+    from common.spark_hook import CapturingSparkSubmitHook, parse_markers
 
     application_args = [
         "--source-system", batch["source_system"],
@@ -112,16 +111,22 @@ def _load_source(batch: dict) -> dict:
         "--operator", batch["operator"],
     ]
 
-    hook = SparkSubmitHook(
+    hook = CapturingSparkSubmitHook(
         conn_id="spark_default",
         name=f"bronze_load_{batch['source_system']}_{len(batch['source_files'])}files",
         application_args=application_args,
         jars=_SPARK_JARS,
         conf=_SPARK_CONF,
         verbose=False,
+        capture_prefixes=("BRONZE_LOAD_RESULT",),
     )
 
     hook.submit(application=_SPARK_JOB_PATH)
+
+    markers = parse_markers(hook.captured, "BRONZE_LOAD_RESULT")
+    rows_by_file = {m["source_file"]: int(m.get("rows", "0")) for m in markers}
+    app_ids = {m.get("app_id", "") for m in markers}
+    spark_app_id = next(iter(app_ids), "") if app_ids else ""
 
     for source_file, minio_path in zip(batch["source_files"], batch["minio_paths"]):
         write_bronze_manifest_entry(
@@ -130,8 +135,8 @@ def _load_source(batch: dict) -> dict:
             minio_path=minio_path,
             processing_status="success",
             retry_count=0,
-            row_count=0,
-            spark_app_id="",
+            row_count=rows_by_file.get(source_file, 0),
+            spark_app_id=spark_app_id,
         )
 
     log.info(

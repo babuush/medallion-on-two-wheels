@@ -92,8 +92,7 @@ def _seed_operators() -> dict:
 
 
 def _silver_load(source_system: str, city: str, operator: str) -> dict:
-    from airflow.providers.apache.spark.hooks.spark_submit import SparkSubmitHook
-
+    from common.spark_hook import CapturingSparkSubmitHook, parse_markers
     from silver.manifest import is_target_done, write_silver_manifest_entry
 
     if is_target_done(source_system, "trips"):
@@ -106,13 +105,14 @@ def _silver_load(source_system: str, city: str, operator: str) -> dict:
         "--operator", operator,
     ]
 
-    hook = SparkSubmitHook(
+    hook = CapturingSparkSubmitHook(
         conn_id="spark_default",
         name=f"silver_load_{source_system}",
         application_args=application_args,
         jars=_SPARK_JARS,
         conf=_SPARK_CONF,
         verbose=False,
+        capture_prefixes=("SILVER_LOAD_RESULT",),
     )
 
     try:
@@ -125,33 +125,49 @@ def _silver_load(source_system: str, city: str, operator: str) -> dict:
         )
         raise
 
+    markers = parse_markers(hook.captured, "SILVER_LOAD_RESULT")
+    if markers:
+        rows_processed = int(markers[0].get("rows_processed", "0"))
+        rows_quarantined = int(markers[0].get("rows_quarantined", "0"))
+    else:
+        rows_processed = 0
+        rows_quarantined = 0
+
     write_silver_manifest_entry(
         source_system=source_system,
         target_table="trips",
         status="success",
-        # rows_processed/quarantined parsed from Spark stdout is a later
-        # improvement (mirrors bronze_load and pii_fabrication compromises).
+        rows_processed=rows_processed,
+        rows_quarantined=rows_quarantined,
     )
-    log.info("[%s] silver.trips MERGE complete.", source_system)
-    return {"source_system": source_system, "status": "success"}
+    log.info(
+        "[%s] silver.trips MERGE complete (clean=%d, quarantined=%d).",
+        source_system, rows_processed, rows_quarantined,
+    )
+    return {
+        "source_system": source_system,
+        "status": "success",
+        "rows_processed": rows_processed,
+        "rows_quarantined": rows_quarantined,
+    }
 
 
 def _build_dimensions() -> dict:
-    from airflow.providers.apache.spark.hooks.spark_submit import SparkSubmitHook
-
+    from common.spark_hook import CapturingSparkSubmitHook, parse_markers
     from silver.manifest import is_target_done, write_silver_manifest_entry
 
     if is_target_done("_all", "dimensions"):
         log.info("Dimensions already built, skipping.")
         return {"status": "skipped"}
 
-    hook = SparkSubmitHook(
+    hook = CapturingSparkSubmitHook(
         conn_id="spark_default",
         name="silver_dimensions",
         application_args=[],
         jars=_SPARK_JARS,
         conf=_SPARK_CONF,
         verbose=False,
+        capture_prefixes=("SILVER_DIMENSIONS_RESULT",),
     )
 
     try:
@@ -164,13 +180,22 @@ def _build_dimensions() -> dict:
         )
         raise
 
+    markers = parse_markers(hook.captured, "SILVER_DIMENSIONS_RESULT")
+    stations_rows = int(markers[0].get("stations", "0")) if markers else 0
+    bikes_rows = int(markers[0].get("bikes", "0")) if markers else 0
+    total = stations_rows + bikes_rows
+
     write_silver_manifest_entry(
         source_system="_all",
         target_table="dimensions",
         status="success",
+        rows_processed=total,
     )
-    log.info("Silver dimensions build complete.")
-    return {"status": "success"}
+    log.info(
+        "Silver dimensions build complete (stations=%d, bikes=%d).",
+        stations_rows, bikes_rows,
+    )
+    return {"status": "success", "stations_rows": stations_rows, "bikes_rows": bikes_rows}
 
 
 @dag(
