@@ -20,6 +20,7 @@ import logging
 from datetime import datetime, timedelta
 
 from airflow.decorators import dag, task
+from airflow.operators.trigger_dagrun import TriggerDagRunOperator
 from airflow.utils.trigger_rule import TriggerRule
 
 from bronze.config import SOURCE_METADATA
@@ -216,6 +217,16 @@ def silver_transform():
     seed = seed_operators()
     setup >> seed
 
+    # Triggers gold_aggregate after build_dimensions settles. ALL_DONE so
+    # a single source's silver_load failure does not block gold.
+    trigger_gold = TriggerDagRunOperator(
+        task_id="trigger_gold_aggregate",
+        trigger_dag_id="gold_aggregate",
+        wait_for_completion=False,
+        reset_dag_run=False,
+        trigger_rule=TriggerRule.ALL_DONE,
+    )
+
     load_tasks = []
     for source_system, meta in SOURCE_METADATA.items():
         t = silver_load.override(task_id=f"silver_load_{source_system}")(
@@ -225,7 +236,7 @@ def silver_transform():
         load_tasks.append(t)
 
     dims = build_dimensions()
-    load_tasks >> dims
+    load_tasks >> dims >> trigger_gold
 
 
 dag_instance = silver_transform()
