@@ -18,7 +18,9 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from airflow.decorators import dag, task
+from airflow.operators.trigger_dagrun import TriggerDagRunOperator
 from airflow.utils.task_group import TaskGroup
+from airflow.utils.trigger_rule import TriggerRule
 
 from ingest.config import SOURCES
 
@@ -224,11 +226,25 @@ def ingest_raw():
 
     setup = setup_ops_tables()
 
+    # Triggers bronze_load once all ingest TaskGroups settle. ALL_DONE so a
+    # single source failure does not block bronze loading the rest.
+    trigger_bronze = TriggerDagRunOperator(
+        task_id="trigger_bronze_load",
+        trigger_dag_id="bronze_load",
+        wait_for_completion=False,
+        reset_dag_run=False,
+        trigger_rule=TriggerRule.ALL_DONE,
+    )
+
+    ingest_groups = []
     for source_key in SOURCES:
         with TaskGroup(group_id=f"ingest_{source_key}") as tg:
             files = list_new_files(source_key)
             process_file.expand_kwargs(files)
         setup >> tg
+        ingest_groups.append(tg)
+
+    ingest_groups >> trigger_bronze
 
 
 dag_instance = ingest_raw()
