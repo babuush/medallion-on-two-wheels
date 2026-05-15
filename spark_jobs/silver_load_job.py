@@ -47,6 +47,13 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--source-system", required=True)
     p.add_argument("--city", required=True)
     p.add_argument("--operator", required=True)
+    p.add_argument(
+        "--last-ingestion-ts",
+        default=None,
+        help="ISO-8601 UTC datetime of the max ingestion_timestamp from the "
+             "previous successful silver run. When provided, only bronze rows "
+             "with ingestion_timestamp > this value are processed.",
+    )
     return p.parse_args()
 
 
@@ -55,6 +62,11 @@ def main() -> int:
     source_system = args.source_system
     city = args.city
     operator = args.operator
+
+    last_ingestion_ts = None
+    if args.last_ingestion_ts:
+        from datetime import datetime
+        last_ingestion_ts = datetime.fromisoformat(args.last_ingestion_ts)
 
     spark = (
         SparkSession.builder
@@ -74,9 +86,16 @@ def main() -> int:
     # Bronze trips for this source's city. started_at_ts / ended_at_ts are
     # already TimestamptzType in bronze; we promote them to canonical names
     # started_at / ended_at and drop the *_raw STRING columns.
+    # When last_ingestion_ts is provided (incremental run), only rows with
+    # ingestion_timestamp > last_ingestion_ts are read; the MERGE INTO is still
+    # idempotent on ride_id so re-processing overlapping rows is safe.
+    _bronze_filter = F.col("city") == city
+    if last_ingestion_ts is not None:
+        _bronze_filter = _bronze_filter & (F.col("ingestion_timestamp") > F.lit(last_ingestion_ts))
+
     bronze = (
         spark.table(BRONZE_TABLE)
-        .where(F.col("city") == city)
+        .where(_bronze_filter)
         .select(
             F.col("ride_id"),
             F.col("rideable_type"),
@@ -189,14 +208,16 @@ def main() -> int:
         .withColumn("is_critical", F.size(F.col("failure_reasons")) > 0)
     ).cache()
 
-    # Single-pass count of both branches so the MERGE + quarantine write
-    # below reuses the cached scan rather than triggering two more.
+    # Single-pass count of both branches + max ingestion timestamp so the
+    # MERGE + quarantine write below reuses the cached scan.
     counts_row = classified.agg(
         F.sum(F.when(~F.col("is_critical"), F.lit(1)).otherwise(F.lit(0))).alias("clean"),
         F.sum(F.when(F.col("is_critical"), F.lit(1)).otherwise(F.lit(0))).alias("quar"),
+        F.max("ingestion_timestamp").alias("max_ingestion_ts"),
     ).collect()[0]
     rows_clean = int(counts_row["clean"] or 0)
     rows_quarantined = int(counts_row["quar"] or 0)
+    max_ingestion_ts = counts_row["max_ingestion_ts"]  # datetime or None if no rows
 
     # GE validation on the cached classified DF (advisory, never fatal).
     try:
@@ -251,9 +272,11 @@ def main() -> int:
     quarantine_to_write.writeTo(QUARANTINE_TABLE).append()
     classified.unpersist()
 
+    max_ts_str = max_ingestion_ts.isoformat() if max_ingestion_ts else "none"
     print(
         f"SILVER_LOAD_RESULT source_system={source_system} "
         f"rows_processed={rows_clean} rows_quarantined={rows_quarantined} "
+        f"max_ingestion_ts={max_ts_str} "
         f"app_id={spark.sparkContext.applicationId}"
     )
     spark.stop()
