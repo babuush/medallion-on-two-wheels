@@ -222,7 +222,7 @@ Each manifest table tracks idempotency and row counts for its layer. Re-running 
 | `member_casual` | STRING | `member` or `casual` |
 | `city` | STRING | `nyc`, `jc`, `chicago`, `dc`, or `sf` |
 | `operator` | STRING | `citibike`, `divvy`, `capital_bikeshare`, or `baywheels` |
-| `rider_sk` | BIGINT | FK to `silver.riders`; assigned via `abs(hash(ride_id)) % city_pool_size + sk_offset` |
+| `rider_sk` | BIGINT | FK to `silver.riders`; behavior-aware assignment: `range_start(rider_type) + pmod(hash(ride_id), range_size(rider_type))` where `rider_type` is classified per trip from `member_casual` + day-of-week + hour + duration, mapped to a contiguous per-type rider_sk block within the city pool |
 | `station_start_sk` | BIGINT | FK to `silver.stations`; `abs(hash(city \|\| start_station_id))` |
 | `station_end_sk` | BIGINT | FK to `silver.stations`; `abs(hash(city \|\| end_station_id))` |
 | `bike_sk` | BIGINT | FK to `silver.bikes`; `abs(hash(city \|\| operator \|\| rideable_type))` |
@@ -251,11 +251,11 @@ Rows diverted to `silver.trips_quarantine` (critical failures) carry a `failure_
 |--------|------|-------------|
 | `station_sk` | BIGINT | `abs(hash(city \|\| source_station_id))` |
 | `source_station_id` | STRING | Raw station ID from source data |
-| `station_name` | STRING | First non-null name observed |
+| `station_name` | STRING | Name from latest non-null observation: `max_by(station_name, observation_ts)` |
 | `city` | STRING | City code |
 | `operator_sk` | BIGINT | FK to `silver.operators` |
-| `lat` | DOUBLE | Average latitude across all observed trips |
-| `lng` | DOUBLE | Average longitude across all observed trips |
+| `lat` | DOUBLE | Latitude from latest non-null observation: `max_by(lat, observation_ts)`. Stations that physically moved during the data window resolve to their most recent location; full history kept in `silver.stations_scd2` snapshot |
+| `lng` | DOUBLE | Longitude from latest non-null observation: `max_by(lng, observation_ts)` |
 | `first_seen_at` | TIMESTAMP | Earliest trip referencing this station |
 | `last_seen_at` | TIMESTAMP | Latest trip referencing this station |
 
@@ -263,14 +263,14 @@ Rows diverted to `silver.trips_quarantine` (critical failures) carry a `failure_
 
 | Column | Type | Description |
 |--------|------|-------------|
-| `rider_sk` | BIGINT | Globally unique; per-city offset: nyc=1M, jc=2M, chicago=3M, dc=4M, sf=5M |
+| `rider_sk` | BIGINT | Globally unique; per-city offset: nyc=1M, jc=2M, chicago=3M, dc=4M, sf=5M. Within each city pool, rider_sk values are allocated in contiguous blocks per `rider_type` so trip assignment stays a JVM-only arithmetic lookup |
 | `first_name`, `last_name`, `email`, `phone`, `address` | STRING | Faker `en_US` generated |
 | `dob` | DATE | Faker |
 | `payment_method`, `card_last_four` | STRING | Faker |
 | `membership_tier` | STRING | `casual`, `monthly`, or `annual` |
 | `signup_date` | DATE | Faker |
 | `home_city` | STRING | City pool this rider belongs to |
-| `rider_type` | STRING | `commuter`, `tourist`, `casual`, or `fitness` |
+| `rider_type` | STRING | `commuter`, `tourist`, `casual`, or `fitness`. Per-city mix: 40 / 35 / 15 / 10 percent. Drives behavior-aware trip assignment in `silver.trip_rider_map` |
 
 ### Gold Tables
 
@@ -356,15 +356,17 @@ Station coordinates and names change over time. The `stations_scd2` dbt snapshot
 {% snapshot stations_scd2 %}
   {{
     config(
-      target_schema='silver',
       unique_key='station_sk',
       strategy='check',
       check_cols=['lat', 'lng', 'station_name'],
+      invalidate_hard_deletes=True,
     )
   }}
   SELECT * FROM {{ source('silver', 'stations') }}
 {% endsnapshot %}
 ```
+
+`+target_schema: silver` and `+file_format: iceberg` are set under `snapshots.medallion` in `dbt/dbt_project.yml`, so every snapshot inherits them. `dbt-spark` requires an explicit `file_format` under the snapshot tree; the gold model defaults do not propagate.
 
 ### Partition Overwrite (Atomic Replacement)
 
@@ -484,17 +486,17 @@ The pipeline runs in POC mode with deliberate caps for a single 4 GB Docker work
 
 | Area | Limitation | Reason |
 |------|-----------|--------|
-| **File cap** | `new_files[:1]` per source per run | Single worker; full backfill would OOM |
-| **citibike_nyc start** | `start_yyyymm=202401` (skips 2020-2023 yearly ZIPs) | Yearly ZIPs contain nested CSVs requiring special handling |
-| **citibike_jc start** | `start_yyyymm=202404` (skips pre-unified Title Case schema files) | Pre-2024-04 JC files use Title Case headers incompatible with the unified schema |
-| **Spark resources** | `executor.memory=1500m`, `cores.max=1`, `executor.cores=1` | 4 GB worker; two executors would SIGABRT |
+| **File batching** | Bronze processes at most 20 unloaded files per Spark submit per source (`_MAX_FILES_PER_BATCH=20`) | Step E lifted the prior `[:1]` cap; remaining files get serialized through additional submits via `bronze_writers` pool=1 |
+| **citibike_nyc start** | `start_yyyymm=202401` (skips 2020-2023 yearly ZIPs) | Yearly ZIPs contain nested CSVs requiring special handling; legacy snake_case files via Step D normalizer get covered going forward |
+| **citibike_jc start** | `start_yyyymm=202401` after Step D normalizer | Pre-2024-04 Title Case schema files now ingested via `dags/ingest/schema_normalizer.py` |
+| **Spark resources** | `executor.memory=1500m`, `cores.max=1`, `executor.cores=1` per Spark submit | 4 GB worker; two executors would SIGABRT |
 | **shuffle partitions** | 32 | Tuned for single small executor |
-| **Rider assignment** | Uniform random within city pool | Behavior-correlated join (rider_type, 4 values) caused SortMergeJoin skew, SIGABRT; deferred |
-| **Stations lat/lng** | Simple average across all trips | Stations that move during the data window get smeared coordinates; SCD2 history in `stations_scd2` snapshot |
-| **`bronze_manifest.row_count`** | Zero for runs before Step 7 | `CapturingSparkSubmitHook` did not exist; backfill deferred |
+| **PII trip frequency** | Hash-uniform within each rider_type range | Step F gives behavior-aware rider_type classification, but Zipf power-law repeat-rider weighting and station-consistency for commuters are still deferred |
+| **Iceberg vectorized reader** | Disabled across all Iceberg-reading Spark DAGs (`spark.sql.iceberg.vectorization.enabled=false`) | ARM64 + Iceberg 1.6.0 + Java 11 worker corrupts native heap (`munmap_chunk`), SIGABRT exit 134; long-term fix is library upgrades (Step G) |
 | **Alertmanager** | Not wired | Alert rules fire in Prometheus `/alerts` only; no notification routing |
 | **GE on full scan** | Skipped | 11 GE count actions on 10M+ row cached DF exhaust 720 MB executor heap, exit 137, death loop |
 | **bikes dimension** | One row per `(city, operator, rideable_type)`, 12 total | Public datasets do not expose stable bike IDs |
+| **seasonal_demand weather proxy** | Calendar quarter only | No external weather API integration; NOAA/OpenMeteo wiring deferred |
 
 ---
 
