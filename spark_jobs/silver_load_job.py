@@ -242,19 +242,13 @@ def main() -> int:
         "source_file", "ingestion_timestamp", "silver_processed_at", "quality_warnings",
     )
 
-    # MERGE INTO silver.trips ON ride_id. First run on an empty target is a
-    # pure insert; later runs deduplicate naturally so re-processing a
-    # source is safe.
-    clean_to_write.createOrReplaceTempView("silver_trips_src")
-    spark.sql(
-        f"""
-        MERGE INTO {SILVER_TRIPS_TABLE} t
-        USING silver_trips_src s
-        ON t.ride_id = s.ride_id
-        WHEN MATCHED THEN UPDATE SET *
-        WHEN NOT MATCHED THEN INSERT *
-        """
-    )
+    # Full scan (first run): overwrite entire city partition so initial load
+    # is idempotent without MERGE overhead. Incremental: append only new rows
+    # (watermark ensures no duplicates since source data is immutable).
+    if last_ingestion_ts is None:
+        clean_to_write.writeTo(SILVER_TRIPS_TABLE).overwritePartitions()
+    else:
+        clean_to_write.writeTo(SILVER_TRIPS_TABLE).append()
 
     # Quarantine append. Repartition by ingestion_timestamp month so writes
     # spread across multiple writers.
