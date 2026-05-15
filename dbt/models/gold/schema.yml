@@ -1,0 +1,193 @@
+version: 2
+
+models:
+  - name: demand_patterns
+    description: "Trip count, average duration, and member share by city, day-of-week, and hour-of-day. 840 rows (5 cities x 7 days x 24 hours)."
+    columns:
+      - name: city
+        description: "nyc / jc / chicago / dc / sf"
+        tests:
+          - not_null
+          - accepted_values:
+              values: ["nyc", "jc", "chicago", "dc", "sf"]
+      - name: day_of_week
+        description: "Spark dayofweek(): 1=Sunday through 7=Saturday."
+        tests:
+          - not_null
+      - name: hour_of_day
+        description: "0-23 local hour of trip start."
+        tests:
+          - not_null
+      - name: trip_count
+        description: "Number of trips in this city/day/hour bucket."
+        tests:
+          - not_null
+      - name: avg_duration_minutes
+        description: "Mean trip duration in minutes."
+      - name: member_share
+        description: "Fraction of trips by members (0.0-1.0)."
+
+  - name: station_utilization
+    description: "Per-station departure/arrival counts with utilization rank and decile within city. 5010 rows."
+    columns:
+      - name: city
+        description: "nyc / jc / chicago / dc / sf"
+        tests:
+          - not_null
+      - name: station_sk
+        description: "FK to silver.stations. abs(hash(city || source_station_id))."
+        tests:
+          - not_null
+      - name: station_name
+        description: "Human-readable station name."
+      - name: starts_count
+        description: "Trips departing from this station."
+        tests:
+          - not_null
+      - name: ends_count
+        description: "Trips arriving at this station."
+        tests:
+          - not_null
+      - name: total_count
+        description: "starts_count + ends_count."
+        tests:
+          - not_null
+      - name: imbalance_ratio
+        description: "(starts - ends) / total. Positive = net exporter of bikes. Null when total_count = 0."
+      - name: utilization_rank
+        description: "1-based rank within city ordered by total_count descending."
+        tests:
+          - not_null
+      - name: utilization_decile
+        description: "NTILE(10) within city ordered by total_count descending. 1 = busiest decile."
+        tests:
+          - not_null
+
+  - name: ridership_growth
+    description: "Monthly trip counts with month-over-month and year-over-year percent change per city. 39 rows."
+    columns:
+      - name: city
+        description: "nyc / jc / chicago / dc / sf"
+        tests:
+          - not_null
+      - name: year_month
+        description: "YYYY-MM string."
+        tests:
+          - not_null
+      - name: trip_count
+        description: "Total trips in this city/month."
+        tests:
+          - not_null
+      - name: mom_pct_change
+        description: "Month-over-month percent change. Null for first month."
+      - name: yoy_pct_change
+        description: "Year-over-year percent change. Null for first 12 months."
+
+  - name: rider_behavior_segments
+    description: "Behavioral metrics per rider_type per city. 20 rows (5 cities x 4 rider types)."
+    columns:
+      - name: city
+        description: "nyc / jc / chicago / dc / sf"
+        tests:
+          - not_null
+      - name: rider_type
+        description: "commuter / tourist / casual / fitness"
+        tests:
+          - not_null
+          - accepted_values:
+              values: ["commuter", "tourist", "casual", "fitness"]
+      - name: rider_count
+        description: "Number of fabricated riders of this type in this city."
+        tests:
+          - not_null
+      - name: trip_count
+        description: "Trips attributed to riders of this type."
+        tests:
+          - not_null
+      - name: avg_trip_duration_minutes
+        description: "Mean trip duration for this segment."
+      - name: avg_trips_per_rider
+        description: "trip_count / rider_count."
+      - name: weekday_trip_pct
+        description: "Percent of trips on Mon-Fri (0-100)."
+      - name: weekend_trip_pct
+        description: "Percent of trips on Sat-Sun (0-100)."
+      - name: am_peak_trip_pct
+        description: "Percent of trips in 06:00-09:59 window (0-100)."
+      - name: pm_peak_trip_pct
+        description: "Percent of trips in 16:00-19:59 window (0-100)."
+
+  - name: electrification_trends
+    description: "Monthly trip share by rideable_type per city. 76 rows."
+    columns:
+      - name: city
+        description: "nyc / jc / chicago / dc / sf"
+        tests:
+          - not_null
+      - name: year_month
+        description: "YYYY-MM string."
+        tests:
+          - not_null
+      - name: rideable_type
+        description: "classic_bike / electric_bike / docked_bike"
+        tests:
+          - not_null
+      - name: trip_count
+        description: "Trips with this rideable_type in this city/month."
+        tests:
+          - not_null
+      - name: share_pct
+        description: "Percent share of this rideable_type within city/month total (0-100)."
+        tests:
+          - not_null
+
+  - name: seasonal_demand
+    description: "Quarterly trip counts per city used as a weather proxy. 17 rows."
+    columns:
+      - name: city
+        description: "nyc / jc / chicago / dc / sf"
+        tests:
+          - not_null
+      - name: year
+        description: "Calendar year."
+        tests:
+          - not_null
+      - name: quarter
+        description: "1-4. Q1=Jan-Mar through Q4=Oct-Dec. Used as weather proxy (no external API)."
+        tests:
+          - not_null
+          - accepted_values:
+              values: [1, 2, 3, 4]
+      - name: trip_count
+        description: "Total trips in this city/year/quarter."
+        tests:
+          - not_null
+      - name: avg_duration_minutes
+        description: "Mean trip duration."
+      - name: member_share
+        description: "Fraction of member trips (0.0-1.0)."
+
+  - name: operational_efficiency_metrics
+    description: "Cross-city comparison: trip volume, duration, member ratio, electrification, station density. 5 rows."
+    columns:
+      - name: city
+        description: "nyc / jc / chicago / dc / sf"
+        tests:
+          - not_null
+          - unique
+      - name: total_trips
+        description: "Lifetime trip count in silver.trips for this city."
+        tests:
+          - not_null
+      - name: avg_duration_minutes
+        description: "Mean trip duration across all trips."
+      - name: trips_per_station
+        description: "total_trips / station_count. Measures demand density per station."
+      - name: member_ratio
+        description: "Fraction of member trips (0.0-1.0)."
+      - name: electric_share
+        description: "Fraction of electric_bike trips (0.0-1.0)."
+      - name: station_count
+        description: "Active stations from silver.stations for this city."
+      - name: rider_count
+        description: "Fabricated riders with home_city = this city from silver.riders."
