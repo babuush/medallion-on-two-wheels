@@ -50,3 +50,22 @@ def count_rows(csv_path: Path) -> int:
     with open(csv_path, "rb") as fh:
         total = sum(1 for _ in fh)
     return max(0, total - 1)
+
+
+# Columns present in the pre-unified Citi Bike "Trip Duration" format.
+# Their presence signals the file needs schema normalization before load.
+_LEGACY_INDICATORS = {"tripduration", "trip duration"}
+
+
+def is_legacy_schema(csv_path: Path) -> bool:
+    """True if the CSV uses the pre-unified Citi Bike Trip Duration format."""
+    try:
+        with open(csv_path, newline="", encoding="utf-8-sig") as fh:
+            reader = csv.reader(fh)
+            header = next(reader, None)
+    except Exception:
+        return False
+    if not header:
+        return False
+    cols = {c.strip().lower() for c in header}
+    return bool(cols & _LEGACY_INDICATORS)
