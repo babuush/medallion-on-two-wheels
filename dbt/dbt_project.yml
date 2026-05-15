@@ -26,3 +26,4 @@ models:
 snapshots:
   medallion:
     +target_schema: silver
+    +file_format: iceberg
