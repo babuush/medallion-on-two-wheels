@@ -107,14 +107,10 @@ def _station_utilization(spark: SparkSession, city: str) -> DataFrame:
     )
 
     w_rank = Window.orderBy(F.col("total_count").desc())
-    n = joined.count() or 1
     return (
         joined.withColumn("city", F.lit(city))
         .withColumn("utilization_rank", F.row_number().over(w_rank))
-        .withColumn(
-            "utilization_decile",
-            F.least(F.lit(10), F.ceil(F.col("utilization_rank").cast("double") * F.lit(10) / F.lit(n))).cast("int"),
-        )
+        .withColumn("utilization_decile", F.ntile(10).over(w_rank))
         .select(
             "city", "station_sk", "station_name",
             "starts_count", "ends_count", "total_count",
