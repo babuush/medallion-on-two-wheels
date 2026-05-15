@@ -1,0 +1,109 @@
+groups:
+
+  - name: lakehouse.slo
+    interval: 30s
+    rules:
+
+      - alert: DagSuccessRateBelowSLO
+        expr: |
+          (
+            sum(increase(airflow_task_outcomes_total{outcome="success"}[1h]))
+            /
+            clamp_min(sum(increase(airflow_task_outcomes_total[1h])), 1)
+          ) < 0.95
+        for: 10m
+        labels:
+          severity: warning
+          slo: dag_success_rate
+        annotations:
+          summary: "Airflow task success rate below 95% over 1h"
+          description: "DAG success rate has been under the 95% SLO for 10m."
+
+      - alert: SilverQuarantineRateAboveSLO
+        expr: |
+          (
+            sum(lakehouse_manifest_rows_quarantined)
+            /
+            clamp_min(sum(lakehouse_manifest_rows{layer="silver"}), 1)
+          ) > 0.02
+        for: 10m
+        labels:
+          severity: warning
+          slo: quarantine_rate
+        annotations:
+          summary: "Silver quarantine ratio above 2%"
+          description: "More than 2% of silver rows are landing in trips_quarantine."
+
+      - alert: SilverValidationPassRateBelowSLO
+        expr: |
+          1 - (
+            sum(lakehouse_manifest_rows_quarantined)
+            /
+            clamp_min(
+              sum(lakehouse_manifest_rows{layer="silver"})
+              + sum(lakehouse_manifest_rows_quarantined),
+              1
+            )
+          ) < 0.98
+        for: 10m
+        labels:
+          severity: warning
+          slo: validation_pass_rate
+        annotations:
+          summary: "Silver validation pass rate below 98%"
+          description: "Less than 98% of silver candidate rows are passing quality gate."
+
+      - alert: GoldStaleBeyondThreshold
+        expr: |
+          time() - max(lakehouse_manifest_last_success_timestamp_seconds{layer="gold"}) > 86400
+        for: 30m
+        labels:
+          severity: warning
+          slo: gold_freshness
+        annotations:
+          summary: "Gold layer stale > 24h"
+          description: "No successful gold_manifest entry in the last 24h."
+
+  - name: lakehouse.infra
+    interval: 30s
+    rules:
+
+      - alert: SparkWorkerDown
+        expr: up{job="spark-worker"} == 0
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Spark worker scrape down"
+
+      - alert: SparkMasterDown
+        expr: up{job="spark-master"} == 0
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Spark master scrape down"
+
+      - alert: MinioDown
+        expr: up{job="minio"} == 0
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "MinIO scrape down"
+
+      - alert: ManifestExporterDown
+        expr: up{job="manifest-exporter"} == 0
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Manifest exporter scrape down"
+
+      - alert: AirflowStatsdExporterDown
+        expr: up{job="airflow"} == 0
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Airflow statsd_exporter scrape down"

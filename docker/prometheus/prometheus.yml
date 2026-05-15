@@ -1,0 +1,55 @@
+global:
+  scrape_interval: 15s
+  evaluation_interval: 15s
+  scrape_timeout: 10s
+
+rule_files:
+  - /etc/prometheus/rules/*.yml
+
+scrape_configs:
+
+  # MinIO cluster metrics — MINIO_PROMETHEUS_AUTH_TYPE=public disables bearer token
+  - job_name: minio
+    metrics_path: /minio/v2/metrics/cluster
+    static_configs:
+      - targets: ["minio:9000"]
+        labels:
+          service: minio
+
+  # Spark Master UI (8080) — PrometheusServlet mounted via spark-defaults.conf
+  - job_name: spark-master
+    metrics_path: /metrics/prometheus/
+    static_configs:
+      - targets: ["spark-master:8080"]
+        labels:
+          service: spark
+          role: master
+
+  # Spark Worker UI (8081 default on bitnami)
+  - job_name: spark-worker
+    metrics_path: /metrics/prometheus/
+    static_configs:
+      - targets: ["spark-worker:8081"]
+        labels:
+          service: spark
+          role: worker
+
+  # Airflow metrics via statsd_exporter sidecar (Airflow 2.x emits StatsD).
+  - job_name: airflow
+    metrics_path: /metrics
+    static_configs:
+      - targets: ["statsd-exporter:9102"]
+        labels:
+          service: airflow
+
+  # Manifest exporter — reads ops.*_manifest via pyiceberg, exposes lakehouse_* gauges
+  - job_name: manifest-exporter
+    metrics_path: /metrics
+    static_configs:
+      - targets: ["manifest-exporter:9103"]
+        labels:
+          service: manifest_exporter
+
+  - job_name: prometheus
+    static_configs:
+      - targets: ["localhost:9090"]

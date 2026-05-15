@@ -1,0 +1,77 @@
+defaults:
+  timer_type: histogram
+  buckets: [0.1, 0.5, 1, 2.5, 5, 10, 30, 60, 120, 300, 600, 1800]
+
+mappings:
+
+  # DAG run duration (success / failed)
+  - match: "airflow.dagrun.duration.success.*"
+    name: "airflow_dagrun_duration_seconds"
+    labels:
+      dag: "$1"
+      outcome: "success"
+  - match: "airflow.dagrun.duration.failed.*"
+    name: "airflow_dagrun_duration_seconds"
+    labels:
+      dag: "$1"
+      outcome: "failed"
+
+  # Per-task duration
+  - match: "airflow.dag.*.*.duration"
+    name: "airflow_task_duration_seconds"
+    labels:
+      dag: "$1"
+      task: "$2"
+
+  # Task instance outcomes (counters)
+  - match: "airflow.ti_failures"
+    name: "airflow_task_outcomes_total"
+    labels:
+      outcome: "failed"
+  - match: "airflow.ti_successes"
+    name: "airflow_task_outcomes_total"
+    labels:
+      outcome: "success"
+
+  # Operator timing and outcomes (regex: '*' inside a segment requires regex match_type)
+  - match: "airflow\\.operator_failures_(.+)"
+    match_type: regex
+    name: "airflow_operator_outcomes_total"
+    labels:
+      operator: "$1"
+      outcome: "failed"
+  - match: "airflow\\.operator_successes_(.+)"
+    match_type: regex
+    name: "airflow_operator_outcomes_total"
+    labels:
+      operator: "$1"
+      outcome: "success"
+
+  # Scheduler heartbeat + loop timing
+  - match: "airflow.scheduler_heartbeat"
+    name: "airflow_scheduler_heartbeat_total"
+  - match: "airflow.scheduler.scheduler_loop_duration"
+    name: "airflow_scheduler_loop_duration_seconds"
+    timer_type: histogram
+
+  # DAG processing
+  - match: "airflow.dag_processing.total_parse_time"
+    name: "airflow_dag_processing_parse_time_seconds"
+
+  # Pool slot stats
+  - match: "airflow.pool.open_slots.*"
+    name: "airflow_pool_open_slots"
+    labels:
+      pool: "$1"
+  - match: "airflow.pool.used_slots.*"
+    name: "airflow_pool_used_slots"
+    labels:
+      pool: "$1"
+  - match: "airflow.pool.queued_slots.*"
+    name: "airflow_pool_queued_slots"
+    labels:
+      pool: "$1"
+
+  # Catch-all: pass through with the airflow_ prefix
+  - match: "airflow.*"
+    name: "airflow_${1}"

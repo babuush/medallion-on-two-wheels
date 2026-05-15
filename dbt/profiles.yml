@@ -1,0 +1,65 @@
+medallion:
+  target: dev
+  outputs:
+    dev:
+      type: spark
+      method: session
+      schema: gold
+      host: localhost
+      port: 10001
+      threads: 4
+      spark_config:
+        spark.master: "spark://spark-master:7077"
+        # dbt session mode creates its own SparkSession without --jars. Load
+        # the same Iceberg + Hadoop AWS JARs the SparkSubmitHook passes so
+        # the iceberg data source and S3A connector are on the classpath.
+        # spark.jars alone does not load JARs into the PySpark driver
+        # classpath in pure-Python session mode (PYSPARK_SUBMIT_ARGS env
+        # var on the BashOperator handles that). Kept here for executor
+        # distribution.
+        spark.jars: "/opt/spark_jars/iceberg-spark-runtime-3.5_2.12-1.6.0.jar,/opt/spark_jars/iceberg-aws-bundle-1.6.0.jar,/opt/spark_jars/hadoop-aws-3.3.4.jar,/opt/spark_jars/aws-java-sdk-bundle-1.12.262.jar"
+        spark.sql.extensions: "org.apache.iceberg.spark.extensions.IcebergSparkSessionExtensions"
+
+        # Replace the built-in spark_catalog with Iceberg's
+        # SparkSessionCatalog of type=rest pointing at the same iceberg-rest
+        # backend. This makes the DEFAULT catalog (the one dbt-spark hard-
+        # codes via V2SessionCatalog) into the lakehouse Iceberg catalog,
+        # so unqualified silver.trips / gold.demand_patterns refs resolve
+        # to the REST catalog without USE / SET CATALOG. Existing tables
+        # registered as silver.*, bronze.*, gold.*, ops.* in iceberg-rest
+        # are visible because spark_catalog and the named lakehouse alias
+        # below point at the same physical catalog backend.
+        spark.sql.catalog.spark_catalog: "org.apache.iceberg.spark.SparkSessionCatalog"
+        spark.sql.catalog.spark_catalog.type: "rest"
+        spark.sql.catalog.spark_catalog.uri: "http://iceberg-rest:8181"
+        spark.sql.catalog.spark_catalog.warehouse: "s3://lakehouse/"
+        spark.sql.catalog.spark_catalog.io-impl: "org.apache.iceberg.aws.s3.S3FileIO"
+        spark.sql.catalog.spark_catalog.s3.endpoint: "http://minio:9000"
+        spark.sql.catalog.spark_catalog.s3.path-style-access: "true"
+        spark.sql.catalog.spark_catalog.client.region: "us-east-1"
+
+        # Named alias for explicit lakehouse.silver.trips refs (kept for
+        # symmetry with the PySpark jobs that use `lakehouse.` prefixes).
+        spark.sql.catalog.lakehouse: "org.apache.iceberg.spark.SparkCatalog"
+        spark.sql.catalog.lakehouse.type: "rest"
+        spark.sql.catalog.lakehouse.uri: "http://iceberg-rest:8181"
+        spark.sql.catalog.lakehouse.warehouse: "s3://lakehouse/"
+        spark.sql.catalog.lakehouse.io-impl: "org.apache.iceberg.aws.s3.S3FileIO"
+        spark.sql.catalog.lakehouse.s3.endpoint: "http://minio:9000"
+        spark.sql.catalog.lakehouse.s3.path-style-access: "true"
+        spark.sql.catalog.lakehouse.client.region: "us-east-1"
+
+        spark.hadoop.fs.s3a.endpoint: "http://minio:9000"
+        spark.hadoop.fs.s3a.path.style.access: "true"
+        spark.hadoop.fs.s3a.impl: "org.apache.hadoop.fs.s3a.S3AFileSystem"
+        spark.hadoop.fs.s3a.aws.credentials.provider: "com.amazonaws.auth.EnvironmentVariableCredentialsProvider"
+        # Same sizing as other Spark jobs: single 1.5g executor fits the
+        # 4 GB spark-worker container with JVM off-heap overhead.
+        spark.executor.memory: "1500m"
+        spark.executor.cores: "1"
+        spark.cores.max: "1"
+        spark.driver.memory: "1g"
+        spark.sql.shuffle.partitions: "32"
+        # ARM64 + Java 11 worker: Iceberg Arrow vectorized Parquet reader
+        # corrupts native heap (munmap_chunk). Disable for stable reads.
+        spark.sql.iceberg.vectorization.enabled: "false"

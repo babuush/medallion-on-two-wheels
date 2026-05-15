@@ -1,0 +1,30 @@
+# AWS / MinIO access
+boto3==1.34.158
+apache-airflow-providers-amazon==8.22.0
+
+# Spark dispatch via SparkSubmitOperator
+apache-airflow-providers-apache-spark==4.8.1
+
+# PySpark, version must match bitnami/spark:3.5 cluster (3.5.1)
+pyspark==3.5.4
+
+# Iceberg Python client (catalog introspection in DAGs without full Spark session)
+pyiceberg[s3]==0.7.1
+
+# Data quality (0.18.x = last version before 1.0 breaking rewrite)
+great-expectations==0.18.19
+
+# Synthetic PII
+Faker==24.11.0
+
+# Postgres driver (binary avoids needing libpq-dev at build time)
+psycopg2-binary==2.9.9
+
+# StatsD client (Airflow metrics emitter for statsd_exporter sidecar)
+statsd==4.0.1
+
+# dbt: SQL-based gold models, SCD2 stations snapshot, dbt docs catalog.
+# session method creates a SparkSession inside the dbt process, no thrift
+# server required. Versions must stay in the same major.minor family.
+dbt-core==1.8.0
+dbt-spark==1.8.0
