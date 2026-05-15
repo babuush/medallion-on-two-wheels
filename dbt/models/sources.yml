@@ -1,0 +1,83 @@
+version: 2
+
+sources:
+  - name: silver
+    database: lakehouse
+    schema: silver
+    description: "Canonical cleaned layer: typed, deduplicated, PII-joined trips and dimensions."
+    tables:
+      - name: trips
+        description: "25M+ cleaned trips across 5 cities. Partitioned by (city, month(started_at))."
+        columns:
+          - name: ride_id
+            description: "Source ride identifier."
+          - name: city
+            description: "nyc / jc / chicago / dc / sf"
+          - name: started_at
+            description: "Trip start timestamp (UTC)."
+          - name: ended_at
+            description: "Trip end timestamp (UTC)."
+          - name: trip_duration_minutes
+            description: "Elapsed minutes from started_at to ended_at."
+          - name: member_casual
+            description: "member or casual."
+          - name: rideable_type
+            description: "classic_bike, electric_bike, or docked_bike."
+          - name: rider_sk
+            description: "FK to silver.riders."
+          - name: station_start_sk
+            description: "FK to silver.stations for departure station."
+          - name: station_end_sk
+            description: "FK to silver.stations for arrival station."
+
+      - name: stations
+        description: "5010 unique stations derived from bronze trips. Partitioned by city."
+        columns:
+          - name: station_sk
+            description: "Surrogate key: abs(hash(city || source_station_id))."
+          - name: source_station_id
+            description: "Raw station ID from source data."
+          - name: station_name
+            description: "Human-readable station name."
+          - name: city
+            description: "nyc / jc / chicago / dc / sf"
+          - name: operator_sk
+            description: "FK to silver.operators."
+          - name: lat
+            description: "Average latitude across all observed trips at this station."
+          - name: lng
+            description: "Average longitude across all observed trips at this station."
+          - name: first_seen_at
+            description: "Earliest trip timestamp referencing this station."
+          - name: last_seen_at
+            description: "Latest trip timestamp referencing this station."
+
+      - name: riders
+        description: "4950 fabricated rider profiles with demographics and behavior type."
+        columns:
+          - name: rider_sk
+            description: "Globally unique surrogate key (per-city offset: nyc=1M, jc=2M, chicago=3M, dc=4M, sf=5M)."
+          - name: home_city
+            description: "City this rider pool belongs to."
+          - name: rider_type
+            description: "commuter / tourist / casual / fitness"
+          - name: membership_tier
+            description: "casual / monthly / annual"
+
+      - name: operators
+        description: "5 bike-share operators seeded statically."
+        columns:
+          - name: operator_sk
+            description: "1-based surrogate key."
+          - name: operator_name
+            description: "citibike / divvy / capital_bikeshare / baywheels"
+          - name: city
+            description: "nyc, jc / chicago / dc / sf"
+
+  - name: bronze
+    database: lakehouse
+    schema: bronze
+    description: "Append-only raw-fidelity layer. All values stored as STRING."
+    tables:
+      - name: trips
+        description: "Raw CSV rows from all 5 sources. Partitioned by (city, month(started_at_ts))."
