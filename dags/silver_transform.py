@@ -92,11 +92,21 @@ def _seed_operators() -> dict:
 
 
 def _silver_load(source_system: str, city: str, operator: str) -> dict:
+    from datetime import datetime
     from common.spark_hook import CapturingSparkSubmitHook, parse_markers
-    from silver.manifest import is_target_done, write_silver_manifest_entry
+    from silver.manifest import (
+        get_last_ingestion_timestamp,
+        has_new_bronze_data,
+        write_silver_manifest_entry,
+    )
 
-    if is_target_done(source_system, "trips"):
-        log.info("[%s] silver.trips already loaded, skipping Spark submit.", source_system)
+    last_ts = get_last_ingestion_timestamp(source_system)
+
+    if last_ts is not None and not has_new_bronze_data(source_system, last_ts):
+        log.info(
+            "[%s] No new bronze data since %s, skipping Spark submit.",
+            source_system, last_ts.isoformat(),
+        )
         return {"source_system": source_system, "status": "skipped"}
 
     application_args = [
@@ -104,6 +114,8 @@ def _silver_load(source_system: str, city: str, operator: str) -> dict:
         "--city", city,
         "--operator", operator,
     ]
+    if last_ts is not None:
+        application_args += ["--last-ingestion-ts", last_ts.isoformat()]
 
     hook = CapturingSparkSubmitHook(
         conn_id="spark_default",
@@ -129,9 +141,14 @@ def _silver_load(source_system: str, city: str, operator: str) -> dict:
     if markers:
         rows_processed = int(markers[0].get("rows_processed", "0"))
         rows_quarantined = int(markers[0].get("rows_quarantined", "0"))
+        max_ts_str = markers[0].get("max_ingestion_ts", "none")
+        max_ingestion_ts = (
+            datetime.fromisoformat(max_ts_str) if max_ts_str != "none" else None
+        )
     else:
         rows_processed = 0
         rows_quarantined = 0
+        max_ingestion_ts = None
 
     write_silver_manifest_entry(
         source_system=source_system,
@@ -139,10 +156,12 @@ def _silver_load(source_system: str, city: str, operator: str) -> dict:
         status="success",
         rows_processed=rows_processed,
         rows_quarantined=rows_quarantined,
+        max_ingestion_timestamp=max_ingestion_ts,
     )
     log.info(
-        "[%s] silver.trips MERGE complete (clean=%d, quarantined=%d).",
+        "[%s] silver.trips MERGE complete (clean=%d, quarantined=%d, max_ts=%s).",
         source_system, rows_processed, rows_quarantined,
+        max_ingestion_ts.isoformat() if max_ingestion_ts else "none",
     )
     return {
         "source_system": source_system,
@@ -154,11 +173,7 @@ def _silver_load(source_system: str, city: str, operator: str) -> dict:
 
 def _build_dimensions() -> dict:
     from common.spark_hook import CapturingSparkSubmitHook, parse_markers
-    from silver.manifest import is_target_done, write_silver_manifest_entry
-
-    if is_target_done("_all", "dimensions"):
-        log.info("Dimensions already built, skipping.")
-        return {"status": "skipped"}
+    from silver.manifest import write_silver_manifest_entry
 
     hook = CapturingSparkSubmitHook(
         conn_id="spark_default",
