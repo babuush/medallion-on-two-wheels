@@ -150,6 +150,9 @@ _OPERATORS_SCHEMA = Schema(
 
 # ops.silver_manifest: tracks per (source_system, target_table) completions
 # for idempotency on append-only writes and observability on MERGEs.
+# max_ingestion_timestamp is the watermark used for incremental bronze reads:
+# the next silver run for a source only processes bronze rows with
+# ingestion_timestamp > this value.
 _SILVER_MANIFEST_SCHEMA = Schema(
     NestedField(1, "manifest_id", LongType(), required=False),
     NestedField(2, "source_system", StringType(), required=False),
@@ -159,6 +162,7 @@ _SILVER_MANIFEST_SCHEMA = Schema(
     NestedField(6, "rows_processed", LongType(), required=False),
     NestedField(7, "rows_quarantined", LongType(), required=False),
     NestedField(8, "retry_count", IntegerType(), required=False),
+    NestedField(9, "max_ingestion_timestamp", TimestamptzType(), required=False),
 )
 
 
@@ -189,3 +193,15 @@ def ensure_silver_tables() -> None:
             log.info("Created table: %s", ident)
         except TableAlreadyExistsError:
             log.debug("Table already exists: %s", ident)
+
+    # Schema evolution: add max_ingestion_timestamp to existing silver_manifest
+    # tables that were created before this field was introduced.
+    try:
+        manifest_table = catalog.load_table("ops.silver_manifest")
+        existing_names = {f.name for f in manifest_table.schema().fields}
+        if "max_ingestion_timestamp" not in existing_names:
+            with manifest_table.update_schema() as upd:
+                upd.add_column("max_ingestion_timestamp", TimestamptzType())
+            log.info("Added max_ingestion_timestamp column to ops.silver_manifest")
+    except Exception as exc:
+        log.warning("Could not evolve silver_manifest schema: %s", exc)
