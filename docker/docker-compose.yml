@@ -23,6 +23,11 @@ x-airflow-common: &airflow-common
     AIRFLOW__WEBSERVER__WEB_SERVER_MASTER_TIMEOUT: "600"
     AIRFLOW__WEBSERVER__WORKERS: "2"
     AIRFLOW__LOGGING__LOGGING_LEVEL: INFO
+    # StatsD metrics -> statsd_exporter sidecar -> Prometheus
+    AIRFLOW__METRICS__STATSD_ON: "True"
+    AIRFLOW__METRICS__STATSD_HOST: statsd-exporter
+    AIRFLOW__METRICS__STATSD_PORT: "9125"
+    AIRFLOW__METRICS__STATSD_PREFIX: airflow
     AWS_ACCESS_KEY_ID: ${MINIO_ROOT_USER}
     AWS_SECRET_ACCESS_KEY: ${MINIO_ROOT_PASSWORD}
     AWS_DEFAULT_REGION: us-east-1
@@ -264,6 +269,7 @@ services:
       - "9090:9090"
     volumes:
       - ./prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./prometheus/rules:/etc/prometheus/rules:ro
       - prometheus_data:/prometheus
     networks:
       - lakehouse
@@ -271,7 +277,7 @@ services:
 
   # ── Grafana ───────────────────────────────────────────────────────────────────
   grafana:
-    image: grafana/grafana:latest
+    image: grafana/grafana:11.3.0
     container_name: grafana
     environment:
       GF_SECURITY_ADMIN_USER: ${GRAFANA_ADMIN_USER}
@@ -282,8 +288,49 @@ services:
     volumes:
       - grafana_data:/var/lib/grafana
       - ./grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./grafana/dashboards:/var/lib/grafana/dashboards:ro
     networks:
       - lakehouse
     depends_on:
       - prometheus
+    restart: unless-stopped
+
+  # ── StatsD exporter (Airflow StatsD -> Prometheus) ────────────────────────────
+  statsd-exporter:
+    image: prom/statsd-exporter:v0.28.0
+    container_name: statsd-exporter
+    command:
+      - "--statsd.mapping-config=/etc/statsd/mapping.yml"
+      - "--statsd.listen-udp=:9125"
+      - "--web.listen-address=:9102"
+    ports:
+      - "9102:9102"
+      - "9125:9125/udp"
+    volumes:
+      - ./statsd_exporter/mapping.yml:/etc/statsd/mapping.yml:ro
+    networks:
+      - lakehouse
+    restart: unless-stopped
+
+  # ── Manifest exporter (ops.*_manifest -> Prometheus) ──────────────────────────
+  manifest-exporter:
+    build:
+      context: ./manifest_exporter
+      dockerfile: Dockerfile
+    container_name: manifest-exporter
+    environment:
+      ICEBERG_REST_URL: http://iceberg-rest:8181
+      MINIO_ENDPOINT: http://minio:9000
+      AWS_ACCESS_KEY_ID: ${MINIO_ROOT_USER}
+      AWS_SECRET_ACCESS_KEY: ${MINIO_ROOT_PASSWORD}
+      AWS_REGION: us-east-1
+      EXPORTER_INTERVAL_SECONDS: "30"
+      EXPORTER_PORT: "9103"
+    ports:
+      - "9103:9103"
+    networks:
+      - lakehouse
+    depends_on:
+      - iceberg-rest
+      - minio
     restart: unless-stopped
