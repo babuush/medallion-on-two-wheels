@@ -93,6 +93,7 @@ services:
         mc mb --ignore-existing local/gold &&
         mc mb --ignore-existing local/ops &&
         mc mb --ignore-existing local/lakehouse &&
+        mc mb --ignore-existing local/ge-docs &&
         echo 'All buckets ready'
       "
     restart: "no"
