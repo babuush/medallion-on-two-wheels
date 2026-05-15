@@ -77,7 +77,8 @@ def _process_file(file_info: dict, source_key: str) -> dict:
     from ingest.downloader import compute_md5, download_zip, extract_csvs
     from ingest.manifest import get_ingested_filenames, write_manifest_entry
     from ingest.minio_client import upload_csv
-    from ingest.schema_validator import count_rows, validate_schema
+    from ingest.schema_normalizer import normalize_legacy_csv
+    from ingest.schema_validator import count_rows, is_legacy_schema, validate_schema
 
     filename: str = file_info["filename"]
     url: str = file_info["url"]
@@ -114,6 +115,14 @@ def _process_file(file_info: dict, source_key: str) -> dict:
         valid_csvs: list[Path] = []
         invalid_reasons: list[str] = []
         for csv_path in csv_paths:
+            if is_legacy_schema(csv_path):
+                normalized_path = csv_path.parent / f"normalized_{csv_path.name}"
+                normalize_legacy_csv(csv_path, source_key, normalized_path)
+                log.info(
+                    "[%s] Legacy schema detected and normalized: %s",
+                    source_key, csv_path.name,
+                )
+                csv_path = normalized_path
             ok, reason = validate_schema(csv_path, schema, source_key)
             if ok:
                 valid_csvs.append(csv_path)
