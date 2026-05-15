@@ -43,6 +43,7 @@ x-airflow-common: &airflow-common
     - airflow_logs:/opt/airflow/logs
     - ../plugins:/opt/airflow/plugins
     - ../spark_jobs:/opt/spark_jobs:ro
+    - ../dbt:/opt/dbt
   networks:
     - lakehouse
   depends_on:

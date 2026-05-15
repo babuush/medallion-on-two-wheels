@@ -22,3 +22,9 @@ psycopg2-binary==2.9.9
 
 # StatsD client (Airflow metrics emitter for statsd_exporter sidecar)
 statsd==4.0.1
+
+# dbt: SQL-based gold models, SCD2 stations snapshot, dbt docs catalog.
+# session method creates a SparkSession inside the dbt process, no thrift
+# server required. Versions must stay in the same major.minor family.
+dbt-core==1.8.0
+dbt-spark==1.8.0
