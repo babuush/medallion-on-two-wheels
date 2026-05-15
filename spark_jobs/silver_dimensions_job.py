@@ -8,8 +8,8 @@ Stations:
   - Union of (start_station_id, start_station_name, start_lat, start_lng)
     and (end_station_id, end_station_name, end_lat, end_lng) per trip.
   - Group by (city, source_station_id).
-  - station_name = first non-null observed (arbitrary deterministic pick).
-  - lat / lng = mean of valid coordinates.
+  - station_name = name from the latest non-null observation (max_by ts).
+  - lat / lng = coords from the latest non-null observation (max_by ts).
   - operator_sk via join to silver.operators on city (POC: each city has
     exactly one operator).
   - first_seen_at = min(started_at_ts), last_seen_at = max(started_at_ts).
@@ -72,16 +72,38 @@ def main() -> int:
         F.col("source_station_id").isNotNull()
     )
 
+    # station_name from the latest non-null observation per station.
+    # max_by(name, ts) on the null-filtered subset is deterministic across
+    # Spark runs; F.first() on an unordered groupBy is not.
+    name_by_latest = (
+        stations_long
+        .where(F.col("station_name").isNotNull())
+        .groupBy("city", "source_station_id")
+        .agg(F.max_by("station_name", "ts").alias("station_name"))
+    )
+
+    # lat/lng from the latest observation that has valid coordinates.
+    # avg() drifts when GPS fixes vary in quality; latest non-null is
+    # more likely to reflect the current physical location after moves.
+    coords_by_latest = (
+        stations_long
+        .where(F.col("lat").isNotNull() & F.col("lng").isNotNull())
+        .groupBy("city", "source_station_id")
+        .agg(
+            F.max_by("lat", "ts").alias("lat"),
+            F.max_by("lng", "ts").alias("lng"),
+        )
+    )
+
     stations_agg = (
         stations_long
         .groupBy("city", "source_station_id")
         .agg(
-            F.first("station_name", ignorenulls=True).alias("station_name"),
-            F.avg("lat").alias("lat"),
-            F.avg("lng").alias("lng"),
             F.min("ts").alias("first_seen_at"),
             F.max("ts").alias("last_seen_at"),
         )
+        .join(name_by_latest, on=["city", "source_station_id"], how="left")
+        .join(coords_by_latest, on=["city", "source_station_id"], how="left")
     )
 
     # Attach operator_sk via city join.
