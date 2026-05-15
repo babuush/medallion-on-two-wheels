@@ -198,6 +198,14 @@ def main() -> int:
     rows_clean = int(counts_row["clean"] or 0)
     rows_quarantined = int(counts_row["quar"] or 0)
 
+    # GE validation on the cached classified DF (advisory, never fatal).
+    try:
+        sys.path.insert(0, "/opt/spark_jobs")
+        from ge_expectations import run_ge_validation
+        run_ge_validation(classified, source_system, city)
+    except Exception as ge_exc:
+        print(f"GE_WARNING ge validation failed non-fatally: {ge_exc}")
+
     # Split: critical rows -> quarantine, rest -> silver.trips.
     clean = classified.where(~F.col("is_critical")).drop("is_critical", "failure_reasons")
     quarantine = classified.where(F.col("is_critical"))
