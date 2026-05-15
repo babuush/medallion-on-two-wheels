@@ -52,6 +52,17 @@ _SPARK_CONF = {
     "spark.hadoop.fs.s3a.path.style.access": "true",
     "spark.hadoop.fs.s3a.impl": "org.apache.hadoop.fs.s3a.S3AFileSystem",
     "spark.hadoop.fs.s3a.aws.credentials.provider": "com.amazonaws.auth.EnvironmentVariableCredentialsProvider",
+    # ARM64 + Iceberg 1.6.0 Arrow vectorized Parquet reader corrupts native heap
+    # (SIGABRT exit 134). Bronze does CSV read + Iceberg write so the reader
+    # is normally not exercised, but disable for parity with other Spark DAGs.
+    "spark.sql.iceberg.vectorization.enabled": "false",
+    # Single-executor caps for the 4 GB worker container. Step E lifted the
+    # per-source file cap (up to 20 files per Spark submit), so default
+    # executor sizing risks OOM on large batches. Matches silver_load.
+    "spark.executor.memory": "1500m",
+    "spark.executor.cores": "1",
+    "spark.cores.max": "1",
+    "spark.driver.memory": "1g",
 }
 
 def _setup_bronze_tables() -> None:

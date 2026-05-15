@@ -60,6 +60,14 @@ _SPARK_CONF = {
     "spark.hadoop.fs.s3a.path.style.access": "true",
     "spark.hadoop.fs.s3a.impl": "org.apache.hadoop.fs.s3a.S3AFileSystem",
     "spark.hadoop.fs.s3a.aws.credentials.provider": "com.amazonaws.auth.EnvironmentVariableCredentialsProvider",
+    # ARM64 + Iceberg 1.6.0 Arrow vectorized Parquet reader corrupts native heap
+    # mid-scan (SIGABRT exit 134). Disable vectorization to use row-based reader.
+    "spark.sql.iceberg.vectorization.enabled": "false",
+    # Single-executor caps for 4 GB worker container; matches silver_load.
+    "spark.executor.memory": "1500m",
+    "spark.executor.cores": "1",
+    "spark.cores.max": "1",
+    "spark.driver.memory": "1g",
 }
 
 
