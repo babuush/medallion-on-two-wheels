@@ -24,9 +24,10 @@ from pyiceberg.exceptions import CommitFailedException
 from pii.config import (
     CITY_POOL_SIZE,
     CITY_SK_OFFSET,
-    RIDER_TYPE_MIX,
+    RIDER_TYPE_ORDER,
     RIDER_TYPE_TO_MEMBERSHIP,
     SEED_BASE,
+    rider_type_counts,
 )
 from pii.manifest import PHASE_RIDERS, is_phase_done, write_pii_manifest_entry
 from pii.setup_tables import _get_catalog as _catalog_factory
@@ -36,18 +37,12 @@ log = logging.getLogger(__name__)
 _RIDERS_TABLE = "silver.riders"
 
 
-def _rider_type_assignment(pool_size: int, rng: random.Random) -> list[str]:
-    """Deterministic split of pool into rider_types per RIDER_TYPE_MIX."""
-    counts = {t: int(pool_size * w) for t, w in RIDER_TYPE_MIX.items()}
-    # Distribute the rounding remainder to the largest bucket.
-    remainder = pool_size - sum(counts.values())
-    if remainder:
-        biggest = max(counts, key=lambda k: counts[k])
-        counts[biggest] += remainder
+def _rider_type_assignment(pool_size: int) -> list[str]:
+    """Deterministic contiguous rider_type blocks matching pii.config ranges."""
+    counts = rider_type_counts(pool_size)
     types: list[str] = []
-    for t, n in counts.items():
-        types.extend([t] * n)
-    rng.shuffle(types)
+    for rider_type in RIDER_TYPE_ORDER:
+        types.extend([rider_type] * counts[rider_type])
     return types
 
 
@@ -106,7 +101,7 @@ def generate_riders_for_city(home_city: str) -> dict:
     fake = Faker("en_US")
     fake.seed_instance(seed)
 
-    types = _rider_type_assignment(pool_size, rng)
+    types = _rider_type_assignment(pool_size)
     sk_base = CITY_SK_OFFSET[home_city]
 
     riders = [

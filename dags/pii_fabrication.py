@@ -26,7 +26,12 @@ from airflow.decorators import dag, task
 from airflow.operators.trigger_dagrun import TriggerDagRunOperator
 from airflow.utils.trigger_rule import TriggerRule
 
-from pii.config import CITY_POOL_SIZE, CITY_SK_OFFSET, SOURCE_TO_CITY
+from pii.config import (
+    CITY_POOL_SIZE,
+    CITY_SK_OFFSET,
+    SOURCE_TO_CITY,
+    format_rider_type_ranges,
+)
 
 log = logging.getLogger(__name__)
 
@@ -55,6 +60,14 @@ _SPARK_CONF = {
     "spark.hadoop.fs.s3a.path.style.access": "true",
     "spark.hadoop.fs.s3a.impl": "org.apache.hadoop.fs.s3a.S3AFileSystem",
     "spark.hadoop.fs.s3a.aws.credentials.provider": "com.amazonaws.auth.EnvironmentVariableCredentialsProvider",
+    # ARM64 + Iceberg 1.6.0 Arrow vectorized Parquet reader corrupts native heap
+    # mid-scan (SIGABRT exit 134). Disable vectorization to use row-based reader.
+    "spark.sql.iceberg.vectorization.enabled": "false",
+    # Single-executor caps for 4 GB worker container; matches silver_load.
+    "spark.executor.memory": "1500m",
+    "spark.executor.cores": "1",
+    "spark.cores.max": "1",
+    "spark.driver.memory": "1g",
 }
 
 
@@ -83,6 +96,7 @@ def _assign_riders(source_system: str, city: str) -> dict:
         "--city", city,
         "--sk-offset", str(CITY_SK_OFFSET[city]),
         "--pool-size", str(CITY_POOL_SIZE[city]),
+        "--rider-type-ranges", format_rider_type_ranges(city),
     ]
 
     hook = CapturingSparkSubmitHook(
