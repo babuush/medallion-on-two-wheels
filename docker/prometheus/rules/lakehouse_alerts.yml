@@ -7,9 +7,9 @@ groups:
       - alert: DagSuccessRateBelowSLO
         expr: |
           (
-            sum(rate(airflow_task_outcomes_total{outcome="success"}[1h]))
+            sum(increase(airflow_task_outcomes_total{outcome="success"}[1h]))
             /
-            clamp_min(sum(rate(airflow_task_outcomes_total[1h])), 1)
+            clamp_min(sum(increase(airflow_task_outcomes_total[1h])), 1)
           ) < 0.95
         for: 10m
         labels:
