@@ -60,11 +60,17 @@ def _setup_bronze_tables() -> None:
     ensure_bronze_tables()
 
 
-def _list_unloaded_for_source(source_system: str) -> dict | None:
+# Max files per Spark submit. Keeps each job's heap footprint bounded on
+# the 4 GB worker; large sources (e.g. NYC with 50+ monthly CSVs) get
+# multiple serialized submits via the bronze_writers pool=1 constraint.
+_MAX_FILES_PER_BATCH = 20
+
+
+def _list_unloaded_for_source(source_system: str) -> list[dict]:
     """
-    Return one batch dict for the source, or None if nothing to load.
-    Returning a list with 0 or 1 dicts lets the downstream task be skipped
-    naturally (empty mapping) when there is no work.
+    Return one batch dict per chunk of unloaded files for the source.
+    Empty list when nothing to load; multiple dicts when files exceed
+    _MAX_FILES_PER_BATCH. bronze_writers pool=1 serializes the submits.
     """
     from bronze.manifest import get_loaded_source_files
     from bronze.raw_lister import list_raw_csvs
@@ -75,18 +81,25 @@ def _list_unloaded_for_source(source_system: str) -> dict | None:
 
     new = [f for f in available if f["source_file"] not in already_loaded]
     log.info(
-        "[%s] %d available | %d loaded | %d to load",
+        "[%s] %d available | %d loaded | %d to load (%d batches of <= %d)",
         source_system, len(available), len(already_loaded), len(new),
+        -(-len(new) // _MAX_FILES_PER_BATCH) if new else 0,
+        _MAX_FILES_PER_BATCH,
     )
     if not new:
-        return None
-    return {
-        "source_system": source_system,
-        "source_files": [f["source_file"] for f in new],
-        "minio_paths": [f["minio_path"] for f in new],
-        "city": meta["city"],
-        "operator": meta["operator"],
-    }
+        return []
+
+    chunks = [new[i:i + _MAX_FILES_PER_BATCH] for i in range(0, len(new), _MAX_FILES_PER_BATCH)]
+    return [
+        {
+            "source_system": source_system,
+            "source_files": [f["source_file"] for f in chunk],
+            "minio_paths": [f["minio_path"] for f in chunk],
+            "city": meta["city"],
+            "operator": meta["operator"],
+        }
+        for chunk in chunks
+    ]
 
 
 def _load_source(batch: dict) -> dict:
@@ -173,10 +186,7 @@ def bronze_load():
         execution_timeout=timedelta(minutes=10),
     )
     def list_unloaded_for_source(source_system: str) -> list:
-        # Wrap in a list so .expand() either runs once (if work) or skips
-        # (if no work). Avoids needing a dedicated branch operator.
-        batch = _list_unloaded_for_source(source_system)
-        return [batch] if batch is not None else []
+        return _list_unloaded_for_source(source_system)
 
     @task(
         retries=0,

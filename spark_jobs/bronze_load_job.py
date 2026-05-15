@@ -139,7 +139,13 @@ def main() -> int:
         bronze.groupBy("source_file").count().collect()
     )
     by_file = {row["source_file"]: row["count"] for row in counts}
-    bronze.writeTo(BRONZE_TABLE).append()
+
+    # Repartition by source_file before writing so Iceberg gets one writer
+    # task per file instead of funneling all rows into 1-2 writers.
+    # On a single-core executor every partition runs sequentially, bounding
+    # peak heap to one file's data at a time.
+    num_partitions = max(8, len(source_files))
+    bronze.repartition(num_partitions, F.col("source_file")).writeTo(BRONZE_TABLE).append()
 
     # stdout markers, one per file, the DAG parses to write per-file manifest entries.
     for f in source_files:
