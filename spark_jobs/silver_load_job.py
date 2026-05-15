@@ -220,10 +220,15 @@ def main() -> int:
     max_ingestion_ts = counts_row["max_ingestion_ts"]  # datetime or None if no rows
 
     # GE validation on the cached classified DF (advisory, never fatal).
+    # Skip on full scan: 10M+ rows exhaust executor heap across 11 GE count
+    # actions. Incremental runs are small enough to be safe.
     try:
-        sys.path.insert(0, "/opt/spark_jobs")
-        from ge_expectations import run_ge_validation
-        run_ge_validation(classified, source_system, city)
+        if last_ingestion_ts is not None:
+            sys.path.insert(0, "/opt/spark_jobs")
+            from ge_expectations import run_ge_validation
+            run_ge_validation(classified, source_system, city)
+        else:
+            print(f"GE_WARNING skipping GE on full scan for {source_system}/{city}")
     except Exception as ge_exc:
         print(f"GE_WARNING ge validation failed non-fatally: {ge_exc}")
 
