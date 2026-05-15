@@ -3,6 +3,9 @@ global:
   evaluation_interval: 15s
   scrape_timeout: 10s
 
+rule_files:
+  - /etc/prometheus/rules/*.yml
+
 scrape_configs:
 
   # MinIO cluster metrics — MINIO_PROMETHEUS_AUTH_TYPE=public disables bearer token
@@ -31,13 +34,21 @@ scrape_configs:
           service: spark
           role: worker
 
-  # Airflow native OpenMetrics endpoint (added in Airflow 2.7)
+  # Airflow metrics via statsd_exporter sidecar (Airflow 2.x emits StatsD).
   - job_name: airflow
     metrics_path: /metrics
     static_configs:
-      - targets: ["airflow-webserver:8080"]
+      - targets: ["statsd-exporter:9102"]
         labels:
           service: airflow
+
+  # Manifest exporter — reads ops.*_manifest via pyiceberg, exposes lakehouse_* gauges
+  - job_name: manifest-exporter
+    metrics_path: /metrics
+    static_configs:
+      - targets: ["manifest-exporter:9103"]
+        labels:
+          service: manifest_exporter
 
   - job_name: prometheus
     static_configs:
