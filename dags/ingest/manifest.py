@@ -11,7 +11,7 @@ from typing import Any
 import pyarrow as pa
 from pyiceberg.catalog.rest import RestCatalog
 from pyiceberg.exceptions import CommitFailedException, NoSuchTableError
-from pyiceberg.expressions import And, EqualTo
+from pyiceberg.expressions import EqualTo
 
 log = logging.getLogger(__name__)
 
@@ -33,18 +33,17 @@ def _get_catalog() -> RestCatalog:
 
 def get_ingested_filenames(source_key: str) -> set[str]:
     """
-    Return the set of filenames already successfully ingested for a given source.
-    Returns an empty set if the manifest table doesn't exist yet.
+    Return filenames already attempted for a given source (any status).
+
+    Excluding only success entries caused failed schema-mismatch files to
+    re-appear as new on every run (they would never pass validation, so
+    re-ingesting them is always a no-op that writes another failed entry).
+    Blocking on any-status prevents that infinite retry loop.
     """
     try:
         catalog = _get_catalog()
         table = catalog.load_table(_TABLE)
-        scan = table.scan(
-            row_filter=And(
-                EqualTo("source_system", source_key),
-                EqualTo("processing_status", "success"),
-            )
-        )
+        scan = table.scan(row_filter=EqualTo("source_system", source_key))
         df = scan.to_pandas()
         return set(df["filename"].tolist())
     except NoSuchTableError:
