@@ -2,7 +2,6 @@ version: 2
 
 sources:
   - name: silver
-    database: lakehouse
     schema: silver
     description: "Canonical cleaned layer: typed, deduplicated, PII-joined trips and dimensions."
     tables:
@@ -75,7 +74,6 @@ sources:
             description: "nyc, jc / chicago / dc / sf"
 
   - name: bronze
-    database: lakehouse
     schema: bronze
     description: "Append-only raw-fidelity layer. All values stored as STRING."
     tables:

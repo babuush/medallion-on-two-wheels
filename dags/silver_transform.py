@@ -31,6 +31,36 @@ log = logging.getLogger(__name__)
 _DBT_DIR = "/opt/dbt"
 _DBT_FLAGS = f"--profiles-dir {_DBT_DIR} --project-dir {_DBT_DIR} --no-use-colors"
 
+# dbt session mode launches PySpark via pure-Python builder.getOrCreate().
+# Driver-side JARs and the catalog/extension configs must be applied at JVM
+# startup. Configs set later via builder.config() are silently ignored for
+# spark_catalog routing. PYSPARK_SUBMIT_ARGS is the only injection point.
+# Routes spark_catalog through Iceberg SparkSessionCatalog backed by REST
+# so unqualified silver.X / gold.X refs resolve to the lakehouse backend.
+_DBT_ENV = {
+    "PYSPARK_SUBMIT_ARGS": (
+        "--jars /opt/spark_jars/iceberg-spark-runtime-3.5_2.12-1.6.0.jar,"
+        "/opt/spark_jars/iceberg-aws-bundle-1.6.0.jar,"
+        "/opt/spark_jars/hadoop-aws-3.3.4.jar,"
+        "/opt/spark_jars/aws-java-sdk-bundle-1.12.262.jar "
+        "--conf spark.sql.extensions=org.apache.iceberg.spark.extensions.IcebergSparkSessionExtensions "
+        "--conf spark.sql.catalog.spark_catalog=org.apache.iceberg.spark.SparkSessionCatalog "
+        "--conf spark.sql.catalog.spark_catalog.type=rest "
+        "--conf spark.sql.catalog.spark_catalog.uri=http://iceberg-rest:8181 "
+        "--conf spark.sql.catalog.spark_catalog.warehouse=s3://lakehouse/ "
+        "--conf spark.sql.catalog.spark_catalog.io-impl=org.apache.iceberg.aws.s3.S3FileIO "
+        "--conf spark.sql.catalog.spark_catalog.s3.endpoint=http://minio:9000 "
+        "--conf spark.sql.catalog.spark_catalog.s3.path-style-access=true "
+        "--conf spark.sql.catalog.spark_catalog.client.region=us-east-1 "
+        "--conf spark.hadoop.fs.s3a.endpoint=http://minio:9000 "
+        "--conf spark.hadoop.fs.s3a.path.style.access=true "
+        "--conf spark.hadoop.fs.s3a.impl=org.apache.hadoop.fs.s3a.S3AFileSystem "
+        "--conf spark.hadoop.fs.s3a.aws.credentials.provider=com.amazonaws.auth.EnvironmentVariableCredentialsProvider "
+        "--conf spark.sql.iceberg.vectorization.enabled=false "
+        "pyspark-shell"
+    )
+}
+
 _SILVER_LOAD_JOB = "/opt/spark_jobs/silver_load_job.py"
 _SILVER_DIMENSIONS_JOB = "/opt/spark_jobs/silver_dimensions_job.py"
 
@@ -267,6 +297,8 @@ def silver_transform():
     dbt_snapshot_stations = BashOperator(
         task_id="dbt_snapshot_stations",
         bash_command=f"cd {_DBT_DIR} && dbt snapshot --select stations_scd2 {_DBT_FLAGS}",
+        env=_DBT_ENV,
+        append_env=True,
         execution_timeout=timedelta(minutes=30),
         pool="bronze_writers",
         trigger_rule=TriggerRule.ALL_DONE,

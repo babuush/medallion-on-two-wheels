@@ -18,7 +18,6 @@ clean-targets:
 models:
   medallion:
     gold:
-      +database: lakehouse
       +schema: gold
       +materialized: table
       +file_format: iceberg
@@ -26,5 +25,4 @@ models:
 
 snapshots:
   medallion:
-    +database: lakehouse
     +target_schema: silver
