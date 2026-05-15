@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from typing import TypedDict
+
 # Tiny POC pool sizes (~5K riders total). Real-world plan calls for ~495K,
 # but POC favors fast Faker generation and trivial broadcast joins.
 CITY_POOL_SIZE: dict[str, int] = {
@@ -12,6 +14,8 @@ CITY_POOL_SIZE: dict[str, int] = {
 
 # Per-city, riders split across 4 behavior archetypes.
 # Sums to 1.0 within rounding.
+RIDER_TYPE_ORDER: tuple[str, ...] = ("commuter", "casual", "tourist", "fitness")
+
 RIDER_TYPE_MIX: dict[str, float] = {
     "commuter": 0.40,
     "casual": 0.35,
@@ -46,6 +50,48 @@ CITY_SK_OFFSET: dict[str, int] = {
     "dc": 4_000_000,
     "sf": 5_000_000,
 }
+
+
+class RiderTypeRange(TypedDict):
+    start: int
+    size: int
+
+
+def rider_type_counts(pool_size: int) -> dict[str, int]:
+    """Deterministic rider counts by behavior type for one city pool."""
+    counts = {t: int(pool_size * RIDER_TYPE_MIX[t]) for t in RIDER_TYPE_ORDER}
+    remainder = pool_size - sum(counts.values())
+    if remainder:
+        biggest = max(counts, key=lambda k: counts[k])
+        counts[biggest] += remainder
+    return counts
+
+
+def rider_type_ranges(home_city: str) -> dict[str, RiderTypeRange]:
+    """
+    Contiguous rider_sk ranges by behavior type for a city.
+
+    Keeping rider_sk blocks contiguous lets Spark assign trips into behavior
+    pools with arithmetic only, avoiding joins, UDFs, and Python workers.
+    """
+    pool_size = CITY_POOL_SIZE[home_city]
+    counts = rider_type_counts(pool_size)
+    cursor = CITY_SK_OFFSET[home_city]
+    ranges: dict[str, RiderTypeRange] = {}
+    for rider_type in RIDER_TYPE_ORDER:
+        size = counts[rider_type]
+        ranges[rider_type] = {"start": cursor, "size": size}
+        cursor += size
+    return ranges
+
+
+def format_rider_type_ranges(home_city: str) -> str:
+    """CLI encoding consumed by spark_jobs/assign_riders_job.py."""
+    ranges = rider_type_ranges(home_city)
+    return ",".join(
+        f"{rider_type}:{ranges[rider_type]['start']}:{ranges[rider_type]['size']}"
+        for rider_type in RIDER_TYPE_ORDER
+    )
 
 # Source-system to city mapping (mirrors bronze.config.SOURCE_METADATA).
 SOURCE_TO_CITY: dict[str, str] = {

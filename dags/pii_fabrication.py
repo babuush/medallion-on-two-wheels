@@ -26,7 +26,12 @@ from airflow.decorators import dag, task
 from airflow.operators.trigger_dagrun import TriggerDagRunOperator
 from airflow.utils.trigger_rule import TriggerRule
 
-from pii.config import CITY_POOL_SIZE, CITY_SK_OFFSET, SOURCE_TO_CITY
+from pii.config import (
+    CITY_POOL_SIZE,
+    CITY_SK_OFFSET,
+    SOURCE_TO_CITY,
+    format_rider_type_ranges,
+)
 
 log = logging.getLogger(__name__)
 
@@ -83,6 +88,7 @@ def _assign_riders(source_system: str, city: str) -> dict:
         "--city", city,
         "--sk-offset", str(CITY_SK_OFFSET[city]),
         "--pool-size", str(CITY_POOL_SIZE[city]),
+        "--rider-type-ranges", format_rider_type_ranges(city),
     ]
 
     hook = CapturingSparkSubmitHook(
