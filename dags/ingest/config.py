@@ -22,8 +22,8 @@ SOURCES: dict[str, dict] = {
         "bucket_url": "https://s3.amazonaws.com/tripdata/",
         # Matches both yearly (2020-) and monthly (202001-) formats; excludes JC-
         "file_pattern": r"^\d{4,6}-citibike-tripdata",
-        # POC: skip yearly ZIPs (2020-2023, ~750MB each) — start at monthly 2024+
-        "start_yyyymm": 202401,
+        # yearly_zip_nested quirk handles 2020-2023 yearly ZIPs; start from 202001
+        "start_yyyymm": 202001,
         "schema": UNIFIED_SCHEMA,
         "raw_prefix": "citibike_nyc",
         # yearly_zip_nested: 2020-2023 are yearly ZIPs containing monthly CSVs

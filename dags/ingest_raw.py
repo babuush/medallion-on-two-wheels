@@ -51,10 +51,8 @@ def _list_new_files(source_key: str) -> list[dict]:
     already_done = get_ingested_filenames(source_key)
 
     new_files = [f for f in available if f["filename"] not in already_done]
-    # POC mode: ingest at most 1 zip per source for fast iteration
-    new_files = new_files[:1]
     log.info(
-        "[%s] %d available | %d already ingested | %d new (POC capped to 1)",
+        "[%s] %d available | %d already ingested | %d new",
         source_key,
         len(available),
         len(already_done),
@@ -197,7 +195,7 @@ def _process_file(file_info: dict, source_key: str) -> dict:
     max_active_runs=1,
     tags=["ingest", "raw", "step-2"],
     default_args={
-        "retries": 0,
+        "retries": 2,
         "retry_delay": timedelta(minutes=5),
         "execution_timeout": timedelta(hours=2),
     },
@@ -210,14 +208,14 @@ def ingest_raw():
     # Defined once, called once per TaskGroup — Airflow 2.3+ supports this;
     # each call gets a scoped task_id (e.g. ingest_citibike_nyc.list_new_files)
     @task(
-        retries=0,
+        retries=3,
         execution_timeout=timedelta(minutes=10),
     )
     def list_new_files(source_key: str) -> list:
         return _list_new_files(source_key)
 
     @task(
-        retries=0,
+        retries=2,
         execution_timeout=timedelta(hours=3),
         pool="manifest_writers",
     )
