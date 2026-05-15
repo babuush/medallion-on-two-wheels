@@ -19,3 +19,6 @@ Faker==24.11.0
 
 # Postgres driver (binary avoids needing libpq-dev at build time)
 psycopg2-binary==2.9.9
+
+# StatsD client (Airflow metrics emitter for statsd_exporter sidecar)
+statsd==4.0.1
