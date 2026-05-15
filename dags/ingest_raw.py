@@ -88,7 +88,11 @@ def _process_file(file_info: dict, source_key: str) -> dict:
         log.info("[%s] %s already ingested, skipping.", source_key, filename)
         return {"filename": filename, "status": "skipped"}
 
-    tmp_dir = Path(tempfile.mkdtemp(prefix=f"ingest_{source_key}_"))
+    # Deterministic tmp_dir (hash of url) so a partial download from a
+    # previous Airflow task retry is reused by download_zip's Range resume.
+    url_hash = __import__("hashlib").md5(url.encode()).hexdigest()[:12]
+    tmp_dir = Path(tempfile.gettempdir()) / f"ingest_{source_key}_{url_hash}"
+    tmp_dir.mkdir(exist_ok=True)
     try:
         zip_path = download_zip(url, tmp_dir)
         zip_checksum = compute_md5(zip_path)

@@ -6,6 +6,7 @@ import logging
 import re
 import shutil
 import tempfile
+import time
 import zipfile
 from pathlib import Path
 
@@ -26,16 +27,55 @@ _TYPO_FIXES: list[tuple[str, str, str]] = [
 ]
 
 
-def download_zip(url: str, dest_dir: Path) -> Path:
-    """Stream-download a ZIP from `url` into `dest_dir`. Returns the local path."""
+def download_zip(url: str, dest_dir: Path, max_attempts: int = 3) -> Path:
+    """
+    Stream-download a ZIP from `url` into `dest_dir` with Range-request
+    resume and retry on transient network errors.
+
+    If `dest` already has bytes (from a failed previous attempt within the
+    same invocation), the download resumes from where it left off using
+    an HTTP Range header. Servers that ignore Range (200 instead of 206)
+    restart from the beginning. Retries up to max_attempts times with
+    exponential backoff.
+    """
     filename = url.split("/")[-1]
     dest = dest_dir / filename
     log.info("Downloading %s", url)
-    with requests.get(url, stream=True, timeout=120) as resp:
-        resp.raise_for_status()
-        with open(dest, "wb") as fh:
-            for chunk in resp.iter_content(chunk_size=8 * 1024 * 1024):
-                fh.write(chunk)
+
+    for attempt in range(max_attempts):
+        start_byte = dest.stat().st_size if dest.exists() else 0
+        headers = {"Range": f"bytes={start_byte}-"} if start_byte else {}
+        open_mode = "ab" if start_byte else "wb"
+
+        try:
+            with requests.get(url, stream=True, headers=headers, timeout=180) as resp:
+                if start_byte and resp.status_code == 206:
+                    log.info(
+                        "Resuming %s from byte %d (attempt %d/%d)",
+                        filename, start_byte, attempt + 1, max_attempts,
+                    )
+                elif resp.status_code in (200, 206):
+                    if start_byte and resp.status_code == 200:
+                        log.info("Server ignored Range header; restarting download of %s", filename)
+                        open_mode = "wb"
+                else:
+                    resp.raise_for_status()
+
+                with open(dest, open_mode) as fh:
+                    for chunk in resp.iter_content(chunk_size=8 * 1024 * 1024):
+                        fh.write(chunk)
+            break
+
+        except (requests.exceptions.ChunkedEncodingError, requests.exceptions.ConnectionError) as exc:
+            if attempt == max_attempts - 1:
+                raise
+            wait = 2 ** attempt
+            log.warning(
+                "Download of %s failed on attempt %d/%d (%s); retrying in %ds",
+                filename, attempt + 1, max_attempts, exc, wait,
+            )
+            time.sleep(wait)
+
     log.info("Downloaded %s (%.1f MB)", filename, dest.stat().st_size / 1_048_576)
     return dest
 
