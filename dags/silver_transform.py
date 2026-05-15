@@ -20,12 +20,16 @@ import logging
 from datetime import datetime, timedelta
 
 from airflow.decorators import dag, task
+from airflow.operators.bash import BashOperator
 from airflow.operators.trigger_dagrun import TriggerDagRunOperator
 from airflow.utils.trigger_rule import TriggerRule
 
 from bronze.config import SOURCE_METADATA
 
 log = logging.getLogger(__name__)
+
+_DBT_DIR = "/opt/dbt"
+_DBT_FLAGS = f"--profiles-dir {_DBT_DIR} --project-dir {_DBT_DIR} --no-use-colors"
 
 _SILVER_LOAD_JOB = "/opt/spark_jobs/silver_load_job.py"
 _SILVER_DIMENSIONS_JOB = "/opt/spark_jobs/silver_dimensions_job.py"
@@ -257,8 +261,19 @@ def silver_transform():
     seed = seed_operators()
     setup >> seed
 
-    # Triggers gold_aggregate after build_dimensions settles. ALL_DONE so
-    # a single source's silver_load failure does not block gold.
+    # SCD2 snapshot of silver.stations: runs after build_dimensions updates
+    # station coordinates/names, captures any drifts as valid_from/valid_to
+    # rows in silver.stations_scd2.
+    dbt_snapshot_stations = BashOperator(
+        task_id="dbt_snapshot_stations",
+        bash_command=f"cd {_DBT_DIR} && dbt snapshot --select stations_scd2 {_DBT_FLAGS}",
+        execution_timeout=timedelta(minutes=30),
+        pool="bronze_writers",
+        trigger_rule=TriggerRule.ALL_DONE,
+    )
+
+    # Triggers gold_aggregate after snapshot settles. ALL_DONE so a single
+    # source failure does not block gold.
     trigger_gold = TriggerDagRunOperator(
         task_id="trigger_gold_aggregate",
         trigger_dag_id="gold_aggregate",
@@ -276,7 +291,7 @@ def silver_transform():
         load_tasks.append(t)
 
     dims = build_dimensions()
-    load_tasks >> dims >> trigger_gold
+    load_tasks >> dims >> dbt_snapshot_stations >> trigger_gold
 
 
 dag_instance = silver_transform()
