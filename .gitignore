@@ -10,3 +10,11 @@ venv/
 
 # macOS
 .DS_Store
+
+# dbt session-mode artifacts
+dbt/.user.yml
+dbt/target/
+dbt/dbt_packages/
+dbt/logs/
+dbt/derby.log
+dbt/metastore_db/
