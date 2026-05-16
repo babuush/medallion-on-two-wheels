@@ -4,7 +4,77 @@ A lakehouse data engineering project ingesting real bike-share trip data from 5 
 
 ---
 
+## Architecture Decisions
+
+Major design decisions are documented as ADRs in [DECISIONS.md](DECISIONS.md). Each entry captures the context, alternatives considered, trade-offs accepted, and conditions that would trigger reconsidering the decision.
+
+---
+
 ## Architecture
+
+The stack is grouped into six layers. Orchestration drives compute, compute reads and writes storage through a shared Iceberg REST catalog, quality runs inside compute, and observability scrapes everything out-of-band.
+
+```mermaid
+flowchart TB
+    subgraph sources["Sources (public S3)"]
+        SRC1["citibike_nyc"]
+        SRC2["citibike_jc"]
+        SRC3["divvy"]
+        SRC4["capitalbikeshare"]
+        SRC5["baywheels"]
+    end
+
+    subgraph orchestration["Orchestration"]
+        AF["Apache Airflow 3.1.8"]
+    end
+
+    subgraph compute["Compute"]
+        SPARK["PySpark 4.0"]
+        DBT["dbt 1.8 (dbt-spark)"]
+    end
+
+    subgraph storage["Storage"]
+        MINIO["MinIO (S3-compatible)"]
+        ICE["Apache Iceberg tables"]
+        REST["Iceberg REST Catalog"]
+    end
+
+    subgraph quality["Data Quality"]
+        INLINE["Inline PySpark rules (JVM-only)"]
+        GE["Great Expectations 0.18 (advisory)"]
+    end
+
+    subgraph observability["Observability"]
+        PROM["Prometheus"]
+        GRAF["Grafana"]
+        STATSD["statsd-exporter"]
+        MEXP["manifest-exporter"]
+    end
+
+    sources -->|"HTTPS pulls"| compute
+    AF -->|"submits jobs"| compute
+    compute -->|"reads/writes via REST"| storage
+    REST --- ICE
+    ICE --- MINIO
+    compute --> quality
+    quality -->|"reports + HTML docs"| MINIO
+
+    STATSD -.->|"scrapes Airflow StatsD"| AF
+    MEXP -.->|"polls ops.*_manifest"| REST
+    PROM -.->|"scrapes :9102, :9103, exporters"| STATSD
+    PROM -.->|"scrapes"| MEXP
+    GRAF -.->|"queries"| PROM
+```
+
+The split between **orchestration**, **compute**, and **storage** is the load-bearing choice. Airflow owns scheduling, retries, and inter-DAG triggering, but never touches data; PySpark and dbt own all read/write logic and run as ephemeral submissions; MinIO plus Iceberg own durable state. Swapping any one layer (e.g. moving from MinIO to S3, or adding Trino as a second compute engine) does not require touching the others, because every reader and writer goes through the Iceberg REST catalog rather than direct file paths.
+
+The **data quality** layer sits inside compute rather than as a separate service. Inline PySpark `when/otherwise` rules act as the gate (rows that fail critical rules divert to `silver.trips_quarantine`); Great Expectations runs as an advisory pass that never blocks the write and publishes HTML data docs for stakeholders. This two-tier split is deliberate: GE on a 10M+ row cached DataFrame OOMs the executor (see [POC Limitations](#poc-limitations) and ADR-005), so the gate must be cheap and JVM-resident.
+
+The **observability** layer scrapes out-of-band: statsd-exporter bridges Airflow's StatsD emitter to Prometheus, and a custom manifest-exporter polls the five `ops.*_manifest` Iceberg tables every 30s for row counts, freshness, and quarantine ratios. Nothing in the data path depends on observability being up.
+
+---
+
+## Pipeline Flow
 
 ```mermaid
 flowchart LR
@@ -63,7 +133,7 @@ flowchart LR
         G3[upload catalog to MinIO]
     end
 
-    subgraph gold_layer["gold.* — 7 tables"]
+    subgraph gold_layer["gold.* (7 tables)"]
         GL1[demand_patterns]
         GL2[station_utilization]
         GL3[ridership_growth]
