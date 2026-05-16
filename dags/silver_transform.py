@@ -101,7 +101,8 @@ _SPARK_CONF = {
     "spark.executor.memory": "1500m",
     "spark.executor.cores": "1",
     "spark.cores.max": "1",
-    "spark.driver.memory": "1g",
+    "spark.driver.memory": "2g",
+    "spark.driver.maxResultSize": "1g",
     "spark.sql.shuffle.partitions": "32",
     # Disable Iceberg vectorized Parquet reader. On ARM64 + Java 11 (the
     # apache/spark:3.5.4 worker image) the Arrow-backed reader corrupts
