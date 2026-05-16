@@ -9,7 +9,7 @@ apache-airflow-providers-apache-spark==4.8.1
 pyspark==3.5.4
 
 # Iceberg Python client (catalog introspection in DAGs without full Spark session)
-pyiceberg[s3]==0.7.1
+pyiceberg[s3]==0.9.1
 
 # Data quality (0.18.x = last version before 1.0 breaking rewrite)
 great-expectations==0.18.19
