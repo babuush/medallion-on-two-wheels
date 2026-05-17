@@ -25,11 +25,11 @@ flowchart TB
     end
 
     subgraph orchestration["Orchestration"]
-        AF["Apache Airflow 3.1.8"]
+        AF["Apache Airflow 2.9.3"]
     end
 
     subgraph compute["Compute"]
-        SPARK["PySpark 4.0"]
+        SPARK["PySpark 3.5.4"]
         DBT["dbt 1.8 (dbt-spark)"]
     end
 
